@@ -68,8 +68,31 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
         assert resolved(out, dest) == expected
         assert b"<vlc:id>0</vlc:id>" in out
         assert run("pin", copy, dest).encode() == out
+        materialized = run("absolute", original, source)
+        assert resolved(materialized, dest) == expected
+        def literal_locations(doc):
+            tracks = ET.fromstring(doc).find(NS+"trackList").findall(NS+"track")
+            return [[item.text.strip() for item in row.findall(NS+"location")] for row in tracks]
+        assert literal_locations(materialized) == expected
+        cdn = "https://mirror.example/audio%20store/"
+        old_dir = expected[0][0].rsplit("/",1)[0]+"/"
+        plan = json.loads(run("plan", original, source, old_dir, cdn))
+        new_uri = cdn + expected[0][0][len(old_dir):]
+        assert plan == [dict(track=1,mirror=1,original=expected[0][0],destination=new_uri)]
+        moved = run("relocate", original, source, old_dir, cdn)
+        assert literal_locations(moved) == [[new_uri],expected[1]]
+        assert resolved(moved, dest) == [[new_uri],expected[1]]
+        assert "<vlc:id>0</vlc:id>" in moved
+        assert run("relocate", original, source, cdn, old_dir, fail=True) == ""
+        assert run("relocate", original, source, old_dir[:-1], cdn, fail=True) == ""
         assert run("copy", original, source, copy, fail=True) == ""
         assert copy.read_bytes() == out and original.read_bytes() == xml.encode()
+    # Preserve the first mirror while changing the second one.
+    original.write_bytes(example.encode())
+    move = json.loads(run("plan", original, source, "https://radio.example/", "file:///archive/"))
+    assert [(x["track"], x["mirror"]) for x in move] == [(2,2)]
+    final = run("relocate", original, source, "https://radio.example/", "file:///archive/")
+    assert resolved(final,dest)[1]==[resolved(example,source)[1][0],"file:///archive/finale.flac"]
     original.write_text("<playlist/>", encoding="utf-8")
     assert run("pin", original, source, fail=True) == ""
-print("PASS: ElementTree + urljoin preserve every track in four relocation scenarios.")
+print("PASS: ElementTree + urljoin confirm pinned, absolute and remapped locations including backup sources.")
