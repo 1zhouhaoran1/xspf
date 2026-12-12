@@ -6,13 +6,27 @@ import {
 }
 
 // Values
+pub fn absolute(String, String) -> String raise
+
 pub fn inspect_playlist(String, String) -> Playlist raise
 
 pub fn pin(String, String) -> String raise
 
+pub fn plan_moves(String, String, String, String) -> Array[Move] raise
+
+pub fn relocate(String, String, String, String) -> String raise
+
 // Errors
 
 // Types and methods
+#derive(@json.ToJson)
+pub struct Move {
+  track : Int32
+  mirror : Int32
+  original : String
+  destination : String
+}
+
 #derive(@json.ToJson)
 pub struct Playlist {
   version : String

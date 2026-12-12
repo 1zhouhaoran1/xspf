@@ -28,6 +28,7 @@ priv struct Frame {
   kind : String
   base : @moonurl.Url
   data : StringBuilder
+  segments : Array[(Int32, Int32)]
 }
 
 ///|
@@ -105,6 +106,15 @@ pub fn inspect_playlist(
   source : String,
   document_uri : String,
 ) -> Playlist raise {
+  scan(source, document_uri)
+}
+
+///|
+fn scan(
+  source : String,
+  document_uri : String,
+  capture? : Capture,
+) -> Playlist raise {
   let base = @moonurl.Url::decode(document_uri)
   guard base.is_absolute() && base.fragment is None else {
     fail("use an absolute document URI without a fragment")
@@ -125,8 +135,21 @@ pub fn inspect_playlist(
       Text(s) | CData(s) => {
         if !stack.is_empty() {
           let frame = stack[stack.length() - 1]
-          if frame.kind != "opaque" {
-            frame.data.write_string(s)
+          if frame.kind == "location" && capture is Some(_) {
+            frame.segments.push(
+              (event.span.start.offset, event.span.end.offset),
+            )
+          }
+          match frame.kind {
+            "playlistTitle"
+            | "title"
+            | "location"
+            | "duration"
+            | "identifier"
+            | "creator" => frame.data.write_string(s)
+            "playlist" | "trackList" | "track" if !s.trim().is_empty() =>
+              fail("unexpected text inside \{frame.kind}")
+            _ => ()
           }
         }
         continue
@@ -150,7 +173,14 @@ pub fn inspect_playlist(
             }
             "playlist"
           }
-          Some(frame) => child_of(frame.kind, node)
+          Some(frame) => {
+            guard ["playlist", "trackList", "track", "opaque"].contains(
+              frame.kind,
+            ) else {
+              fail("nested elements are not allowed in \{frame.kind}")
+            }
+            child_of(frame.kind, node)
+          }
         }
         let inherited = match parent {
           None => base
@@ -161,7 +191,14 @@ pub fn inspect_playlist(
           _ => inherited
         }
         match kind {
-          "playlist" => root_base = here.encode()
+          "playlist" => {
+            root_base = here.encode()
+            if capture is Some(plan) {
+              plan.edits.push(
+                root_edit(node, event.span.start.offset, root_base),
+              )
+            }
+          }
           "trackList" => {
             guard !seen_list else { fail("duplicate trackList") }
             seen_list = true
@@ -176,7 +213,7 @@ pub fn inspect_playlist(
             })
           _ => ()
         }
-        stack.push({ kind, base: here, data: StringBuilder(), })
+        stack.push({ kind, base: here, data: StringBuilder(), segments: [], })
         if event.kind is Start(_) {
           continue
         }
@@ -191,8 +228,18 @@ pub fn inspect_playlist(
         guard title is None else { fail("duplicate playlist title") }
         title = Some(value)
       }
-      "location" | "creator" | "title" | "duration" | "identifier" =>
-        finish_field(tracks[tracks.length() - 1], frame.kind, value, frame.base)
+      "location" | "creator" | "title" | "duration" | "identifier" => {
+        let track = tracks[tracks.length() - 1]
+        finish_field(track, frame.kind, value, frame.base)
+        if frame.kind == "location" && capture is Some(plan) {
+          plan.media.push({
+            track: tracks.length() - 1,
+            mirror: track.locations.length() - 1,
+            text: value,
+            segments: frame.segments,
+          })
+        }
+      }
       _ => ()
     }
   }
