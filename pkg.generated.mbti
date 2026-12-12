@@ -1,0 +1,33 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "1zhouhaoran1/xspf"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn inspect_playlist(String, String) -> Playlist raise
+
+// Errors
+
+// Types and methods
+#derive(@json.ToJson)
+pub struct Playlist {
+  version : String
+  title : String?
+  base : String
+  tracks : Array[Track]
+}
+
+#derive(@json.ToJson)
+pub struct Track {
+  mut title : String?
+  mut creator : String?
+  mut duration_ms : Int64?
+  locations : Array[String]
+  identifiers : Array[String]
+}
+
+// Type aliases
+
+// Traits
