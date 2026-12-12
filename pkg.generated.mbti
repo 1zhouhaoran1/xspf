@@ -8,6 +8,8 @@ import {
 // Values
 pub fn inspect_playlist(String, String) -> Playlist raise
 
+pub fn pin(String, String) -> String raise
+
 // Errors
 
 // Types and methods
