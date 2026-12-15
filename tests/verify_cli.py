@@ -21,19 +21,16 @@ else:
     CLI = ["moonrun", BINARY, "--"]
 
 
-def process(*args, cwd=ROOT, data=b"", fail=False):
-    result = subprocess.run([str(arg) for arg in args], cwd=cwd, input=data,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=45, check=False)
-    if (result.returncode == 0) == fail:
-        raise AssertionError((args, result.returncode,
+def run(*args, expected_code=0):
+    command = [str(arg) for arg in (*CLI, *args)]
+    result = subprocess.run(command, cwd=ROOT, input=b"", capture_output=True, timeout=45)
+    if result.returncode != expected_code or (
+        expected_code != 0 and (result.stdout or not result.stderr.strip())
+    ):
+        raise AssertionError((command, expected_code, result.returncode,
                               result.stderr.decode("utf-8", "replace")[:700],
                               result.stdout.decode("utf-8", "replace")[:350]))
-    return result.stdout
-
-
-def run(*args, **options):
-    return process(*CLI, *args, **options).decode("utf-8")
+    return result.stdout.decode("utf-8")
 
 
 if not BINARY.is_file():
@@ -92,9 +89,9 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
         assert literal_locations(moved) == [[new_uri],expected[1]]
         assert resolved(moved, dest) == [[new_uri],expected[1]]
         assert "<vlc:id>0</vlc:id>" in moved
-        assert run("relocate", original, source, cdn, old_dir, fail=True) == ""
-        assert run("relocate", original, source, old_dir[:-1], cdn, fail=True) == ""
-        assert run("copy", original, source, copy, fail=True) == ""
+        run("relocate", original, source, cdn, old_dir, expected_code=1)
+        run("relocate", original, source, old_dir[:-1], cdn, expected_code=1)
+        run("copy", original, source, copy, expected_code=1)
         assert copy.read_bytes() == out and original.read_bytes() == xml.encode()
     # Preserve the first mirror while changing the second one.
     original.write_bytes(example.encode())
@@ -102,6 +99,14 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
     assert [(x["track"], x["mirror"]) for x in move] == [(2,2)]
     final = run("relocate", original, source, "https://radio.example/", "file:///archive/")
     assert resolved(final,dest)[1]==[resolved(example,source)[1][0],"file:///archive/finale.flac"]
+    # Usage errors and rejected input must leave stdout clean for redirection.
+    run("inspect", original, expected_code=2)
+    run("plan", original, source, "https://radio.example/", "file:///bad%zz/", expected_code=1)
+    original.write_text(example.replace("195000", "0x10"), encoding="utf-8")
+    run("inspect", original, source, expected_code=1)
+    rejected = Path(temp) / "rejected.xspf"
+    run("copy", original, source, rejected, expected_code=1)
+    assert not rejected.exists()
     original.write_text("<playlist/>", encoding="utf-8")
-    assert run("pin", original, source, fail=True) == ""
-print("PASS: ElementTree + urljoin confirm pinned, absolute and remapped locations including backup sources.")
+    run("pin", original, source, expected_code=1)
+print("PASS: Playlist locations, backup sources, copy safeguards and CLI error reporting verified.")
