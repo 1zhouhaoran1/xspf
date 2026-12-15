@@ -86,6 +86,27 @@ test "reject ambiguous mapping and malformed location content" {
 }
 
 ///|
+test "require complete percent escapes in both directory URIs without decoding them" {
+  let from = "file:///old/music/"
+  let to = "https://cdn.example/100%25/%2f/"
+  let moves = @xspf.plan_moves(mixed, origin, from, to)
+  assert_eq(moves[1].destination, to + "more/two.ogg")
+  for
+    invalid in [
+      "file:///a%/", "file:///a%2/", "file:///a%zz/", "file:///a%20%2x/",
+    ] {
+    assert_true(
+      (Some(@xspf.plan_moves(mixed, origin, invalid, to)) catch { _ => None })
+      is None,
+    )
+    assert_true(
+      (Some(@xspf.relocate(mixed, origin, from, invalid)) catch { _ => None })
+      is None,
+    )
+  }
+}
+
+///|
 test "only actual media elements change, even with mixed text and comments" {
   let body = "<playlist version='1' xmlns='http://xspf.org/ns/0/'><trackList><track><location>a&amp;b<![CDATA[.flac]]></location></track></trackList></playlist>"
   let out = @xspf.absolute(body, origin)

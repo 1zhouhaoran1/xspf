@@ -105,6 +105,13 @@ fn directory(uri : String) -> String raise {
       fail("encode special characters in the directory URI")
     }
   }
+  for suffix in uri.split("%").drop(1) {
+    guard suffix is [hi, lo, ..] &&
+      hi.is_ascii_hexdigit() &&
+      lo.is_ascii_hexdigit() else {
+      fail("expected two hexadecimal digits after % in the directory URI")
+    }
+  }
   for part in parsed.path.split("/") {
     guard part != "." && part != ".." else {
       fail("normalize directory URI dot segments first")
