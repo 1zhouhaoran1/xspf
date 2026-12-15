@@ -41,3 +41,22 @@ test "reject lookalike markup, incomplete XML and relative document URI" {
     (Some(@xspf.inspect_playlist(empty, "a.xspf")) catch { _ => None }) is None,
   )
 }
+
+///|
+test "duration accepts decimal milliseconds within the nonnegative Int64 range" {
+  let xml =
+    #|<playlist xmlns="http://xspf.org/ns/0/" version="0"><trackList>
+    #|  <track><duration> 00042 </duration></track>
+    #|</trackList></playlist>
+  let uri = "file:///music/list.xspf"
+  assert_eq(@xspf.inspect_playlist(xml, uri).tracks[0].duration_ms, Some(42L))
+  for
+    value in [
+      "0x10", "0b10", "0o10", "1_000", "-1", "1.5", "9223372036854775808",
+    ] {
+    let invalid = xml.replace(old="00042", new=value)
+    assert_true(
+      (Some(@xspf.inspect_playlist(invalid, uri)) catch { _ => None }) is None,
+    )
+  }
+}

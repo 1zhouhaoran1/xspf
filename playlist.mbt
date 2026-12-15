@@ -83,7 +83,9 @@ fn finish_field(
     }
     "duration" => {
       guard track.duration_ms is None else { fail("duplicate duration") }
-      let duration = @string.parse_int64(text)
+      // The integer parser also accepts MoonBit literals such as 0x10 and 1_000.
+      guard !text.contains_char('_') else { fail("invalid decimal duration") }
+      let duration = @string.parse_int64(text, radix=10)
       guard duration >= 0 else { fail("duration must not be negative") }
       track.duration_ms = Some(duration)
     }
