@@ -1,6 +1,7 @@
 import {
   "1zhouhaoran1/xspf",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
   "moonbitlang/core/async/stdio",
   "moonbitlang/core/async/fs",
 }

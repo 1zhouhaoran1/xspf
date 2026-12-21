@@ -14,7 +14,11 @@ pub fn pin(String, String) -> String raise XspfError
 
 pub fn plan_moves(String, String, String, String) -> Array[Move] raise XspfError
 
-pub fn relocate(String, String, String, String) -> String raise XspfError
+pub fn plan_moves_many(String, String, ArrayView[(String, String)]) -> Array[Move] raise XspfError
+
+pub fn relocate(String, String, String, String, expected? : ArrayView[Move]) -> String raise XspfError
+
+pub fn relocate_many(String, String, ArrayView[(String, String)], expected? : ArrayView[Move]) -> String raise XspfError
 
 // Errors
 #derive(Eq)
@@ -23,13 +27,14 @@ pub(all) suberror XspfError {
   InvalidUri(String)
   InvalidMapping(String)
   NoMatches
+  PlanMismatch
   VerificationFailed
 }
 pub fn XspfError::to_string(Self) -> String
 pub impl Show for XspfError
 
 // Types and methods
-#derive(@json.ToJson)
+#derive(Eq, @json.FromJson, @json.ToJson)
 pub struct Move {
   track : Int32
   mirror : Int32

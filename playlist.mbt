@@ -157,7 +157,8 @@ pub fn inspect_playlist(
 fn scan(
   source : String,
   document_uri : String,
-  capture? : Capture,
+  edits? : Array[Edit],
+  media? : Array[MediaSpan],
 ) -> Playlist raise XspfError {
   let base = document_base(document_uri)
   let reader = @xml.NamespaceReader::from_string(source)
@@ -188,7 +189,7 @@ fn scan(
       Text(s) | CData(s) => {
         if !stack.is_empty() {
           let frame = stack[stack.length() - 1]
-          if frame.kind == "location" && capture is Some(_) {
+          if frame.kind == "location" && media is Some(_) {
             frame.segments.push(
               (event.span.start.offset, event.span.end.offset),
             )
@@ -253,10 +254,8 @@ fn scan(
         match kind {
           "playlist" => {
             root_base = here.encode()
-            if capture is Some(plan) {
-              plan.edits.push(
-                root_edit(node, event.span.start.offset, root_base),
-              )
+            if edits is Some(edits) {
+              edits.push(root_edit(node, event.span.start.offset, root_base))
             }
           }
           "trackList" => {
@@ -315,8 +314,8 @@ fn scan(
       | "trackNum" => {
         let track = tracks[tracks.length() - 1]
         finish_field(track, tracks.length(), frame, value)
-        if frame.kind == "location" && capture is Some(plan) {
-          plan.media.push({
+        if frame.kind == "location" && media is Some(media) {
+          media.push({
             track: tracks.length() - 1,
             mirror: track.locations.length() - 1,
             text: value,

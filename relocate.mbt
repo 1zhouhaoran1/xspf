@@ -14,12 +14,6 @@ priv struct MediaSpan {
 }
 
 ///|
-priv struct Capture {
-  edits : Array[Edit]
-  media : Array[MediaSpan]
-}
-
-///|
 fn escape_xml(value : String) -> String {
   value
   .replace_all(old="&", new="&amp;")
@@ -79,86 +73,45 @@ fn apply_edits(
 ///|
 /// Pin the root base, leaving even relative media references as written.
 pub fn pin(source : String, document_uri : String) -> String raise XspfError {
-  let plan = Capture::{ edits: [], media: [], }
-  let parsed = scan(source, document_uri, capture=plan)
-  apply_edits(source, plan.edits, parsed)
+  let edits = []
+  let parsed = scan(source, document_uri, edits~)
+  apply_edits(source, edits, parsed)
 }
 
 ///|
-/// Track and mirror are one-based positions in the original playlist.
-#derive(ToJson)
-pub struct Move {
-  track : Int32
-  mirror : Int32
-  original : String
-  destination : String
-}
-
-///|
-fn transform(
+fn rewrite_locations(
   source : String,
   document_uri : String,
-  mapping : (String, String)?,
-  preview : Bool,
-) -> (String, Array[Move]) raise XspfError {
-  let plan = Capture::{ edits: [], media: [], }
-  let parsed = scan(source, document_uri, capture=plan)
-  let moves = []
-  for item in plan.media {
-    let track = parsed.tracks[item.track]
-    let uri = track.locations[item.mirror]
-    let mut target = uri
-    if mapping is Some((from, to)) && uri.strip_prefix(from) is Some(rest) {
-      target = to + rest.to_owned()
-      moves.push(Move::{
-        track: item.track + 1,
-        mirror: item.mirror + 1,
-        original: uri,
-        destination: target,
-      })
+  rules? : Array[Rule],
+  expected? : ArrayView[Move],
+) -> String raise XspfError {
+  let edits = []
+  let media = []
+  let parsed = scan(source, document_uri, edits~, media~)
+  if rules is Some(rules) {
+    let moves = collect_moves(parsed, rules)
+    if expected is Some(reviewed) && reviewed != moves[:] {
+      raise PlanMismatch
     }
-    if preview || target == item.text {
+    guard !moves.is_empty() else { raise NoMatches }
+    // Apply only newly computed destinations, never values supplied by a file.
+    for change in moves {
+      parsed.tracks[change.track - 1].locations[change.mirror - 1] = change.destination
+    }
+  }
+  for item in media {
+    let target = parsed.tracks[item.track].locations[item.mirror]
+    if target == item.text {
       continue
     }
     guard !item.segments.is_empty() else { raise VerificationFailed }
     // Preserve comments and processing instructions between text/CDATA spans.
     for i, segment in item.segments {
       let value = if i == 0 { escape_xml(target) } else { "" }
-      plan.edits.push({ start: segment.0, end: segment.1, value, })
+      edits.push({ start: segment.0, end: segment.1, value, })
     }
-    track.locations[item.mirror] = target
   }
-  if preview {
-    return ("", moves)
-  }
-  if mapping is Some(_) && moves.is_empty() {
-    raise NoMatches
-  }
-  (apply_edits(source, plan.edits, parsed), moves)
-}
-
-///|
-fn mapping(
-  old_dir : String,
-  new_dir : String,
-) -> (String, String) raise XspfError {
-  let from = directory(old_dir).encode()
-  let to = directory(new_dir).encode()
-  guard from != to else {
-    raise InvalidMapping("use two distinct directory URIs")
-  }
-  (from, to)
-}
-
-///|
-/// Show which track locations would move, excluding unrelated backup sources.
-pub fn plan_moves(
-  source : String,
-  document_uri : String,
-  old_dir : String,
-  new_dir : String,
-) -> Array[Move] raise XspfError {
-  transform(source, document_uri, Some(mapping(old_dir, new_dir)), true).1
+  apply_edits(source, edits, parsed)
 }
 
 ///|
@@ -167,16 +120,36 @@ pub fn absolute(
   source : String,
   document_uri : String,
 ) -> String raise XspfError {
-  transform(source, document_uri, None, false).0
+  rewrite_locations(source, document_uri)
 }
 
 ///|
 /// Emit portable absolute locations and move matches to a different library.
+/// Supply a previously reviewed preview to reject changes to the move list.
 pub fn relocate(
   source : String,
   document_uri : String,
   old_dir : String,
   new_dir : String,
+  expected? : ArrayView[Move],
 ) -> String raise XspfError {
-  transform(source, document_uri, Some(mapping(old_dir, new_dir)), false).0
+  relocate_many(source, document_uri, [(old_dir, new_dir)], expected?)
+}
+
+///|
+/// Relocate several directory pairs in one pass. Each original candidate
+/// matches at most one pair, using the longest source directory prefix.
+/// Raises PlanMismatch for a stale preview and NoMatches for an empty move list.
+pub fn relocate_many(
+  source : String,
+  document_uri : String,
+  mappings : ArrayView[(String, String)],
+  expected? : ArrayView[Move],
+) -> String raise XspfError {
+  rewrite_locations(
+    source,
+    document_uri,
+    rules=directory_rules(mappings),
+    expected?,
+  )
 }

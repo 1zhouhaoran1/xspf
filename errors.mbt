@@ -7,6 +7,7 @@ pub(all) suberror XspfError {
   InvalidUri(String)
   InvalidMapping(String)
   NoMatches
+  PlanMismatch
   VerificationFailed
 }
 
@@ -17,6 +18,8 @@ pub impl Show for XspfError with fn output(self, logger) {
       logger.write_string("line \{line}, column \{column}: \{reason}")
     InvalidUri(reason) | InvalidMapping(reason) => logger.write_string(reason)
     NoMatches => logger.write_string("no matching media locations")
+    PlanMismatch =>
+      logger.write_string("the current moves differ from the reviewed plan")
     VerificationFailed =>
       logger.write_string("could not verify the rewritten playlist")
   }
