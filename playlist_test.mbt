@@ -60,3 +60,35 @@ test "duration accepts decimal milliseconds within the nonnegative Int64 range" 
     )
   }
 }
+
+///|
+test "query, fragment, authority and parent references resolve against the effective XML base" {
+  let source =
+    #|<playlist version="1" xmlns="http://xspf.org/ns/0/" xml:base="../lists/show.xspf?rev=2">
+    #|  <trackList xml:base=""><track xml:base="#part">
+    #|    <location>#intro</location>
+    #|    <location>?rev=3#intro</location>
+    #|    <location>//cdn.example/a/../b.ogg</location>
+    #|    <location>../../../audio/track.ogg?q=../a#t/./2</location>
+    #|    <identifier xml:base="/catalog/">id/../42</identifier>
+    #|    <identifier>urn:example:42</identifier>
+    #|  </track></trackList>
+    #|</playlist>
+  let doc = "https://host.example/store/input/a.xspf"
+  let list = @xspf.inspect_playlist(source, doc)
+  assert_eq(list.base, "https://host.example/store/lists/show.xspf?rev=2")
+  assert_eq(list.tracks[0].locations, [
+    list.base + "#intro",
+    "https://host.example/store/lists/show.xspf?rev=3#intro",
+    "https://cdn.example/b.ogg",
+    "https://host.example/audio/track.ogg?q=../a#t/./2",
+  ])
+  assert_eq(list.tracks[0].identifiers, [
+    "https://host.example/catalog/42", "urn:example:42",
+  ])
+  let pinned = @xspf.pin(source, doc)
+  let absolute = @xspf.absolute(source, doc)
+  for output in [pinned, absolute] {
+    assert_true(@xspf.inspect_playlist(output, "file:///copied.xspf") == list)
+  }
+}

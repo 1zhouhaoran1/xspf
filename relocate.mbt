@@ -26,21 +26,26 @@ fn root_edit(
   node : @xml.NamespaceElement,
   offset : Int32,
   base : String,
-) -> Edit {
+) -> Edit? {
   let escaped = escape_xml(base)
     .replace_all(old="'", new="&apos;")
     .replace_all(old="\"", new="&quot;")
   for attr in node.attributes {
     if attr.name.namespace_uri == Some(xml_ns) && attr.name.local_name == "base" {
-      return {
+      // An absolute base may use numeric entities or a particular quote
+      // style. Do not re-escape an attribute whose value already matches.
+      if attr.value == base {
+        return None
+      }
+      return Some({
         start: attr.value_span.start.offset,
         end: attr.value_span.end.offset,
         value: escaped,
-      }
+      })
     }
   }
   let pos = offset + 1 + node.name.qualified_name.length()
-  { start: pos, end: pos, value: " xml:base=\"\{escaped}\"", }
+  Some({ start: pos, end: pos, value: " xml:base=\"\{escaped}\"", })
 }
 
 ///|
@@ -65,7 +70,9 @@ fn apply_edits(
   }
   out.write_stringview(source[cursor:])
   let output = out.to_string()
-  let after = inspect_playlist(output, "file:///relocated/playlist.xspf")
+  let after = inspect_playlist(output, "file:///relocated/playlist.xspf") catch {
+    _ => raise VerificationFailed
+  }
   guard expected == after else { raise VerificationFailed }
   output
 }

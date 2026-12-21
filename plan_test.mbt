@@ -188,3 +188,32 @@ test "network ports, IPv6 literals and encoded directory boundaries" {
   let bad = one_track("<location>///no-host.mp3</location>")
   assert_true((Some(@xspf.absolute(bad, doc)) catch { _ => None }) is None)
 }
+
+///|
+test "review checks the proposed moves while preserving unrelated edits" {
+  let from = "file:///old/music/"
+  let to = "file:///new/"
+  let reviewed = @xspf.plan_moves(libraries, origin, from, to)
+  let changed = libraries
+    .replace(old="<trackList>", new="<title>Updated</title><trackList>")
+    .replace(old="Radio.Example/live", new="Radio.Example/new-stream")
+  let output = @xspf.relocate(changed, origin, from, to, expected=reviewed)
+  let result = @xspf.inspect_playlist(output, "file:///elsewhere/set.xspf")
+  assert_eq(result.title, Some("Updated"))
+  assert_eq(result.tracks[1].locations[0], "HTTPS://Radio.Example/new-stream")
+  assert_eq(result.tracks[1].locations[1], reviewed[0].destination)
+  try
+    @xspf.relocate(
+      changed,
+      origin,
+      from,
+      "file:///different/",
+      expected=reviewed,
+    )
+  catch {
+    PlanMismatch => ()
+    e => raise e
+  } noraise {
+    _ => fail("accepted a different destination from the one reviewed")
+  }
+}

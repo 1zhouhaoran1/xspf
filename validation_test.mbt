@@ -103,3 +103,65 @@ test "UTF-8 BOM, CRLF, non-BMP text and literal spaces retain stable edit offset
   )
   assert_eq(@xspf.absolute(result, "file:///backup/x.xspf"), result)
 }
+
+///|
+test "reject misplaced structural elements, duplicate fields and empty references" {
+  for
+    fields in [
+      "<title>A</title><title>B</title>", "<creator>A</creator><creator>B</creator>",
+      "<duration>0</duration><duration>10</duration>", "<track/>", "<trackList/>",
+      "<playlist/>", "<location/>", "<identifier>  </identifier>", "<location>audio.flac#one#two</location>",
+      "unexpected",
+    ] {
+    assert_true(rejected(one_track(fields)) is InvalidPlaylist(..))
+  }
+  for
+    extra in [
+      "<trackList/>", "<track/>", "<title>A</title><title>B</title>", "<creator>A</creator><creator>B</creator>",
+    ] {
+    let xml = one_track("").replace(
+      old="<trackList>",
+      new=extra + "<trackList>",
+    )
+    assert_true(rejected(xml) is InvalidPlaylist(..))
+  }
+  let empty = "<playlist version='1' xmlns='http://xspf.org/ns/0/'><trackList/></playlist>"
+  assert_eq(@xspf.inspect_playlist(empty, origin).tracks.length(), 0)
+  assert_true(
+    rejected(empty.replace(old="'1'", new="'0'")) is InvalidPlaylist(..),
+  )
+  assert_true(
+    rejected(empty.replace(old="'1'", new="'2'")) is InvalidPlaylist(..),
+  )
+}
+
+///|
+test "namespace shadowing and nested extension lookalikes do not leak into later tracks" {
+  let xml =
+    #|<playlist version="1" xmlns="http://xspf.org/ns/0/" xmlns:q="urn:player">
+    #|  <title>Collection</title><location>playlist-only.xspf</location>
+    #|  <trackList><track>
+    #|    <title>First</title><creator>A</creator><location>one.ogg</location>
+    #|    <extension application="urn:player" xml:base="bad%/">
+    #|      <trackList><track><location>stay</location><duration>x</duration></track></trackList>
+    #|    </extension>
+    #|    <location xmlns="urn:player">ignore</location>
+    #|    <q:location>leave % alone</q:location>
+    #|  </track><track><title/><identifier>urn:example:two</identifier></track></trackList>
+    #|</playlist>
+  let changed = @xspf.relocate(
+    xml, origin, "file:///old/lists/", "file:///new/",
+  )
+  let p = @xspf.inspect_playlist(changed, "file:///other/list.xspf")
+  assert_eq(p.title, Some("Collection"))
+  assert_eq(p.tracks.length(), 2)
+  assert_eq(p.tracks[0].title, Some("First"))
+  assert_eq(p.tracks[0].locations, ["file:///new/one.ogg"])
+  assert_eq(p.tracks[1].title, Some(""))
+  assert_eq(p.tracks[1].identifiers, ["urn:example:two"])
+  assert_true(p.tracks[1].locations.is_empty())
+  assert_eq(
+    changed,
+    @xspf.pin(xml, origin).replace(old="one.ogg", new="file:///new/one.ogg"),
+  )
+}
