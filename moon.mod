@@ -4,6 +4,8 @@ version = "0.1.0"
 
 readme = "README.md"
 
+repository = "https://github.com/1zhouhaoran1/xspf"
+
 license = "Apache-2.0"
 
 description = "Move XSPF playlists while preserving track order, references and extension markup."
