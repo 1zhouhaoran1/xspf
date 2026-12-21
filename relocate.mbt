@@ -56,14 +56,14 @@ fn apply_edits(
   source : String,
   edits : Array[Edit],
   expected : Playlist,
-) -> String raise {
+) -> String raise XspfError {
   let out = StringBuilder()
   let mut cursor = 0
   for edit in edits {
     guard cursor <= edit.start &&
       edit.start <= edit.end &&
       edit.end <= source.length() else {
-      fail("overlapping or invalid XML edit")
+      raise VerificationFailed
     }
     out.write_stringview(source[cursor:edit.start])
     out.write_string(edit.value)
@@ -72,52 +72,16 @@ fn apply_edits(
   out.write_stringview(source[cursor:])
   let output = out.to_string()
   let after = inspect_playlist(output, "file:///relocated/playlist.xspf")
-  guard ToJson::to_json(expected) == ToJson::to_json(after) else {
-    fail("relocation would change the resolved playlist")
-  }
+  guard expected == after else { raise VerificationFailed }
   output
 }
 
 ///|
 /// Pin the root base, leaving even relative media references as written.
-pub fn pin(source : String, document_uri : String) -> String raise {
+pub fn pin(source : String, document_uri : String) -> String raise XspfError {
   let plan = Capture::{ edits: [], media: [], }
   let parsed = scan(source, document_uri, capture=plan)
   apply_edits(source, plan.edits, parsed)
-}
-
-///|
-/// Mapping uses complete directory URI prefixes. Reject query strings,
-/// fragments, ambiguous dot segments and unescaped separators in inputs.
-fn directory(uri : String) -> String raise {
-  let parsed = @moonurl.Url::decode(uri)
-  guard parsed.is_absolute() &&
-    parsed.query is None &&
-    parsed.host is Some(_) &&
-    parsed.path.has_prefix("/") &&
-    parsed.path.has_suffix("/") else {
-    fail(
-      "expected an absolute directory URI ending with / without query or fragment",
-    )
-  }
-  for c in uri {
-    guard c.to_int() > 32 && !"<>\u007f\\\"".contains_char(c) else {
-      fail("encode special characters in the directory URI")
-    }
-  }
-  for suffix in uri.split("%").drop(1) {
-    guard suffix is [hi, lo, ..] &&
-      hi.is_ascii_hexdigit() &&
-      lo.is_ascii_hexdigit() else {
-      fail("expected two hexadecimal digits after % in the directory URI")
-    }
-  }
-  for part in parsed.path.split("/") {
-    guard part != "." && part != ".." else {
-      fail("normalize directory URI dot segments first")
-    }
-  }
-  parsed.encode()
 }
 
 ///|
@@ -136,7 +100,7 @@ fn transform(
   document_uri : String,
   mapping : (String, String)?,
   preview : Bool,
-) -> (String, Array[Move]) raise {
+) -> (String, Array[Move]) raise XspfError {
   let plan = Capture::{ edits: [], media: [], }
   let parsed = scan(source, document_uri, capture=plan)
   let moves = []
@@ -156,7 +120,7 @@ fn transform(
     if preview || target == item.text {
       continue
     }
-    guard !item.segments.is_empty() else { fail("empty XML location") }
+    guard !item.segments.is_empty() else { raise VerificationFailed }
     // Preserve comments and processing instructions between text/CDATA spans.
     for i, segment in item.segments {
       let value = if i == 0 { escape_xml(target) } else { "" }
@@ -168,16 +132,21 @@ fn transform(
     return ("", moves)
   }
   if mapping is Some(_) && moves.is_empty() {
-    fail("no matching media locations")
+    raise NoMatches
   }
   (apply_edits(source, plan.edits, parsed), moves)
 }
 
 ///|
-fn mapping(old_dir : String, new_dir : String) -> (String, String) raise {
-  let from = directory(old_dir)
-  let to = directory(new_dir)
-  guard from != to else { fail("use two distinct directory URIs") }
+fn mapping(
+  old_dir : String,
+  new_dir : String,
+) -> (String, String) raise XspfError {
+  let from = directory(old_dir).encode()
+  let to = directory(new_dir).encode()
+  guard from != to else {
+    raise InvalidMapping("use two distinct directory URIs")
+  }
   (from, to)
 }
 
@@ -188,13 +157,16 @@ pub fn plan_moves(
   document_uri : String,
   old_dir : String,
   new_dir : String,
-) -> Array[Move] raise {
+) -> Array[Move] raise XspfError {
   transform(source, document_uri, Some(mapping(old_dir, new_dir)), true).1
 }
 
 ///|
 /// Materialize each playback location for clients that ignore xml:base.
-pub fn absolute(source : String, document_uri : String) -> String raise {
+pub fn absolute(
+  source : String,
+  document_uri : String,
+) -> String raise XspfError {
   transform(source, document_uri, None, false).0
 }
 
@@ -205,6 +177,6 @@ pub fn relocate(
   document_uri : String,
   old_dir : String,
   new_dir : String,
-) -> String raise {
+) -> String raise XspfError {
   transform(source, document_uri, Some(mapping(old_dir, new_dir)), false).0
 }

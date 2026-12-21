@@ -6,17 +6,27 @@ import {
 }
 
 // Values
-pub fn absolute(String, String) -> String raise
+pub fn absolute(String, String) -> String raise XspfError
 
-pub fn inspect_playlist(String, String) -> Playlist raise
+pub fn inspect_playlist(String, String) -> Playlist raise XspfError
 
-pub fn pin(String, String) -> String raise
+pub fn pin(String, String) -> String raise XspfError
 
-pub fn plan_moves(String, String, String, String) -> Array[Move] raise
+pub fn plan_moves(String, String, String, String) -> Array[Move] raise XspfError
 
-pub fn relocate(String, String, String, String) -> String raise
+pub fn relocate(String, String, String, String) -> String raise XspfError
 
 // Errors
+#derive(Eq)
+pub(all) suberror XspfError {
+  InvalidPlaylist(line~ : Int32, column~ : Int32, reason~ : String)
+  InvalidUri(String)
+  InvalidMapping(String)
+  NoMatches
+  VerificationFailed
+}
+pub fn XspfError::to_string(Self) -> String
+pub impl Show for XspfError
 
 // Types and methods
 #derive(@json.ToJson)
@@ -27,18 +37,21 @@ pub struct Move {
   destination : String
 }
 
-#derive(@json.ToJson)
+#derive(Eq, @json.ToJson)
 pub struct Playlist {
   version : String
   title : String?
+  creator : String?
   base : String
   tracks : Array[Track]
 }
 
-#derive(@json.ToJson)
+#derive(Eq, @json.ToJson)
 pub struct Track {
   mut title : String?
   mut creator : String?
+  mut album : String?
+  mut track_num : Int32?
   mut duration_ms : Int64?
   locations : Array[String]
   identifiers : Array[String]
