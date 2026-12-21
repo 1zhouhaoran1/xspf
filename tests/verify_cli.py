@@ -15,7 +15,12 @@ arguments = argparse.ArgumentParser(description=__doc__)
 arguments.add_argument(
     "--binary", type=Path, help="test this native executable instead of the Wasm build"
 )
+arguments.add_argument(
+    "--tracks", type=int, default=256, help="size of the generated collection (default 256)"
+)
 options = arguments.parse_args()
+if options.tracks < 1:
+    arguments.error("--tracks must be positive")
 if options.binary:
     BINARY = options.binary.resolve()
     CLI = [BINARY]
@@ -137,7 +142,7 @@ def verify_review(folder, original, example):
         "{",
         "{}",
         "[{}]",
-        '[{"track":1,"track":2}]',
+        json.dumps(expected).replace('"track": 1', '"track": 2, "track": 1'),
         json.dumps([dict(expected[0], extra=True), expected[1]]),
         json.dumps([dict(expected[0], mirror=1.5), expected[1]]),
     ]:
@@ -183,6 +188,75 @@ def verify_invalid_xml(folder, original, example, source):
             error_contains=message,
         )
         assert not output.exists() and original.read_bytes() == content
+
+
+def verify_collection(folder, count):
+    """Resolve a generated collection independently, then compare every candidate in order."""
+    playlist = folder / "collection.xspf"
+    review = folder / "collection.json"
+    result = folder / "moved.xspf"
+    uri = "https://music.example/lists/collection.xspf"
+    base = "https://music.example/library/"
+    rules = {
+        base: "file:///archive/",
+        base + "disc1/": "file:///concerts/",
+        "https://radio.example/": base,
+    }
+    pairs = [value for pair in rules.items() for value in pair]
+    header = (
+        '<playlist version="1" xmlns="http://xspf.org/ns/0/" xml:base="../">'
+        '<creator>音乐台</creator><trackList xml:base="library/">'
+    )
+    extension = '<extension application="urn:app"><location>untouched</location></extension>'
+    tracks = []
+    for i in range(count):
+        mirrors = [
+            f'<location xml:base="tracks/">song<!--keep-->%20{i}.ogg?x=1&amp;y=2#intro</location>',
+            f"<location><![CDATA[https://radio.example/{i}?id=1&quality=2]]></location>",
+            f"<location>https://backup.example/unchanged/{i}.ogg</location>",
+        ]
+        if i % 2:
+            mirrors.reverse()
+        if i % 5 == 0:
+            mirrors.append(mirrors[0])
+        if i % 11 == 10:
+            mirrors.clear()
+        tracks.append(
+            f'<track xml:base="disc{i % 4}/">{"".join(mirrors)}'
+            f"<identifier>urn:song:{i}</identifier><title>曲目 {i} 🎧</title>"
+            f"<duration>{i * 1000}</duration>{extension}</track>"
+        )
+    xml = "\r\n".join([header, *tracks, "</trackList></playlist>"])
+    playlist.write_bytes(xml.encode("utf-8-sig"))
+    locations = resolved(xml, uri)
+    expected = []
+    for track, mirrors in enumerate(locations, 1):
+        for mirror, original in enumerate(mirrors, 1):
+            prefix = max((k for k in rules if original.startswith(k)), key=len, default=None)
+            if prefix:
+                destination = rules[prefix] + original[len(prefix) :]
+                expected.append(
+                    {
+                        "track": track,
+                        "mirror": mirror,
+                        "original": original,
+                        "destination": destination,
+                    }
+                )
+                mirrors[mirror - 1] = destination
+    run("plan", playlist, uri, *pairs, "--output", review)
+    assert json.loads(review.read_bytes()) == expected
+    run("relocate", playlist, uri, *pairs, "--expect-plan", review, "--output", result)
+    data = result.read_bytes()
+    assert literal_locations(data) == locations
+    assert resolved(data, "file:///elsewhere/copied.xspf") == locations
+    assert data.count(extension.encode()) == count
+    assert data.count(b"<!--keep-->") == xml.count("<!--keep-->")
+    assert data.count(b"\r\n") == xml.count("\r\n")
+    assert data.startswith(b"\xef\xbb\xbf")
+    assert playlist.read_bytes() == xml.encode("utf-8-sig")
+    assert run("absolute", result, "file:///elsewhere/copied.xspf").encode() == data
+    print(f"PASS: {count} tracks, {sum(map(len, locations))} locations, {len(expected)} moves.")
 
 
 source = "https://original.example/collection/lists/demo.xspf"
@@ -245,4 +319,5 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
     run("pin", original, source, expected_code=1)
     verify_review(Path(temp), original, example)
     verify_invalid_xml(Path(temp), original, example, source)
+    verify_collection(Path(temp), options.tracks)
 print("PASS: XML bases, mirrors, reviewed moves, exclusive output and error reporting verified.")
