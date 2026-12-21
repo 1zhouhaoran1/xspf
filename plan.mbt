@@ -16,13 +16,17 @@ priv struct Rule {
 }
 
 ///|
-/// Compare schemes and hosts case-insensitively. Keep paths, user info,
-/// queries, fragments and percent escapes exactly as resolved.
+/// Compare schemes and hosts case-insensitively. RFC 8089 permits both
+/// file:/path and file:///path. Keep the original spelling for output.
 fn match_key(uri : @moonurl.Url) -> String {
   let key = @moonurl.Url::{
     ..uri,
     scheme: uri.scheme.map(s => s.to_lower()),
-    host: uri.host.map(s => s.to_lower()),
+    host: if local_file_path(uri) {
+      Some("")
+    } else {
+      uri.host.map(s => s.to_lower())
+    },
   }
   key.encode()
 }

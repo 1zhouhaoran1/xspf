@@ -127,3 +127,64 @@ test "single and multi mapping agree for missing sources" {
     _ => fail("expected no matches")
   }
 }
+
+///|
+test "local file URI forms match without broadening to UNC, path case or encoded slashes" {
+  let source = one_track(
+    "<location>file:/C:/Music/a%2Fb.ogg?title=A%20B#P</location>" +
+    "<location>file:///C:/Music/b.ogg</location>" +
+    "<location>file://server/C:/Music/b.ogg</location>" +
+    "<location>file:///C:/music/b.ogg</location>" +
+    "<location>file:///C:/Music%2Fb.ogg</location>",
+  )
+  let from = "file:///C:/Music/"
+  let to = "file:/D:/New/"
+  let moves = @xspf.plan_moves(source, origin, from, to)
+  assert_eq(moves.length(), 2)
+  assert_eq(moves[0].original, "file:/C:/Music/a%2Fb.ogg?title=A%20B#P")
+  assert_eq(moves[0].destination, to + "a%2Fb.ogg?title=A%20B#P")
+  let xml = @xspf.relocate(
+    source,
+    origin,
+    "FILE:/C:/Music/",
+    to,
+    expected=moves,
+  )
+  let tracks = @xspf.inspect_playlist(xml, origin).tracks
+  assert_eq(tracks[0].locations, [
+    moves[0].destination,
+    to + "b.ogg",
+    "file://server/C:/Music/b.ogg",
+    "file:///C:/music/b.ogg",
+    "file:///C:/Music%2Fb.ogg",
+  ])
+  assert_eq(
+    @xspf.plan_moves(source, origin, "file://SERVER/C:/Music/", to)[0].mirror,
+    3,
+  )
+}
+
+///|
+test "network ports, IPv6 literals and encoded directory boundaries" {
+  let source = one_track(
+    "<location>https://[2001:db8::1]:8443/Media/A.flac</location>" +
+    "<location>//[2001:db8::1]:8444/Media/B.flac</location>",
+  )
+  let doc = "https://host.example/list.xspf"
+  let from = "https://[2001:DB8::1]:8443/Media/"
+  let moves = @xspf.plan_moves(source, doc, from, "file:///home/")
+  assert_eq(moves.length(), 1)
+  assert_eq(moves[0].destination, "file:///home/A.flac")
+  for
+    target in [
+      "file:///a/%2E/", "file:///a/.%2e/x/", "file:///a/%2e%2e/x/", "https://example.org:65536/music/",
+      "https://example.org:4294967303/music/",
+    ] {
+    assert_true(
+      (Some(@xspf.plan_moves(source, doc, from, target)) catch { _ => None })
+      is None,
+    )
+  }
+  let bad = one_track("<location>///no-host.mp3</location>")
+  assert_true((Some(@xspf.absolute(bad, doc)) catch { _ => None }) is None)
+}
