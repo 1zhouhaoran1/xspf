@@ -8,9 +8,9 @@ repository = "https://github.com/1zhouhaoran1/xspf"
 
 license = "Apache-2.0"
 
-description = "Move XSPF playlists while preserving track order, references and extension markup."
+description = "Audit, relocate and verify XSPF playlists with portable paths and preserved player extensions."
 
-keywords = [ "xspf", "playlist", "cli" ]
+keywords = [ "xspf", "playlist", "xml", "uri", "cli" ]
 
 preferred_target = "wasm"
 
