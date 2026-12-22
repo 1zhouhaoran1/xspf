@@ -24,6 +24,8 @@ pub fn relocate(String, String, String, String, expected? : ArrayView[Move], rej
 
 pub fn relocate_many(String, String, ArrayView[(String, String)], expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError
 
+pub fn verify_export(String, String, String, String, mappings? : ArrayView[(String, String)], expected? : ArrayView[Move]) -> VerificationReport raise XspfError
+
 // Errors
 #derive(Eq)
 pub(all) suberror XspfError {
@@ -62,6 +64,16 @@ pub struct Candidate {
 pub struct Collision {
   destination : String
   candidates : Array[Candidate]
+}
+
+#derive(Eq, @json.ToJson)
+pub struct Difference {
+  field : String
+  track : Int32?
+  index : Int32?
+  kind : String
+  expected : String?
+  actual : String?
 }
 
 #derive(Eq, @json.ToJson)
@@ -111,6 +123,16 @@ pub struct Track {
 pub struct UnlocatedTrack {
   track : Int32
   identifiers : Int32
+}
+
+#derive(Eq, @json.ToJson)
+pub struct VerificationReport {
+  matches : Bool
+  expected_tracks : Int32
+  actual_tracks : Int32
+  expected_locations : Int32
+  actual_locations : Int32
+  differences : Array[Difference]
 }
 
 // Type aliases

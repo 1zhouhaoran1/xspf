@@ -38,7 +38,8 @@ def run(*args, expected_code=0, error_contains=None):
     stderr = result.stderr.decode("utf-8", "replace")
     if (
         result.returncode != expected_code
-        or (expected_code != 0 and (result.stdout or not result.stderr.strip()))
+        or (expected_code in (1, 2) and (result.stdout or not result.stderr.strip()))
+        or (expected_code == 3 and (not result.stdout or result.stderr))
         or (error_contains and error_contains not in stderr)
     ):
         raise AssertionError(
@@ -237,6 +238,62 @@ def verify_audit(folder):
     assert json.loads(out.read_bytes()) == report and playlist.read_bytes() == before
 
 
+def verify_comparison(folder):
+    original = ROOT / "examples/demo.xspf"
+    source = "file:///music/lists/demo.xspf"
+    destination = "file:///moved/copy.xspf"
+    exported = folder / "comparison.xspf"
+    report = folder / "changes.json"
+    run("absolute", original, source, "--output", exported)
+    check = ["verify", original, source, exported, destination]
+    positive = json.loads(run(*check))
+    assert positive == {
+        "matches": True,
+        "expected_tracks": 2,
+        "actual_tracks": 2,
+        "expected_locations": 3,
+        "actual_locations": 3,
+        "differences": [],
+    }
+    altered = (
+        exported.read_bytes()
+        .replace(b"195000", b"195001")
+        .replace(b"https://radio.example/", b"https://backup.example/")
+        .replace(b"<vlc:id>0", b"<vlc:id>private-payload")
+    )
+    exported.write_bytes(altered)
+    contrast = json.loads(run(*check, expected_code=3))
+    assert contrast["matches"] is False
+    assert contrast["differences"] == [
+        {
+            "track": 1,
+            "kind": "changed",
+            "field": "duration_ms",
+            "expected": "195000",
+            "actual": "195001",
+        },
+        {
+            "track": 2,
+            "index": 2,
+            "kind": "changed",
+            "field": "location",
+            "expected": "https://radio.example/finale.flac",
+            "actual": "https://backup.example/finale.flac",
+        },
+        {"track": 1, "index": 1, "kind": "changed", "field": "extension"},
+    ]
+    run(*check, "--output", report, expected_code=3)
+    assert (
+        json.loads(report.read_bytes()) == contrast
+        and b"private-payload" not in report.read_bytes()
+    )
+    run(*check, "--output", report, expected_code=1)
+    assert json.loads(report.read_bytes()) == contrast and exported.read_bytes() == altered
+    exported.write_bytes(b"<bad/>")
+    run(*check, expected_code=1, error_contains="exported playlist")
+    run("verify", original, source, exported, expected_code=2)
+
+
 def verify_relative(folder):
     """Reopen the exported file at its intended location and on a different drive."""
     playlist = folder / "source set.xspf"
@@ -278,6 +335,10 @@ def verify_relative(folder):
     run(*command, "--output", output)
     result = output.read_bytes()
     assert resolved(result, destination) == expected
+    check = ["verify", playlist, source, output, destination, *pair, "--expect-plan", plan]
+    assert json.loads(run(*check))["matches"]
+    wrong = json.loads(run("verify", playlist, source, output, elsewhere, *pair, expected_code=3))
+    assert [(d["track"], d["index"]) for d in wrong["differences"]] == [(1, 1), (2, 1)]
     assert literal_locations(result) == [
         ["../audio/Evening%20Sky.ogg?x=1&b=2#part", "https://radio.example/backup"],
         ["../audio/more/two.ogg", "file:///old/music-old/three.ogg"],
@@ -298,6 +359,7 @@ def verify_relative(folder):
     assert output.read_bytes() == result and playlist.read_bytes() == data
     failed = folder / "should not exist.xspf"
     plan.write_bytes(b"[]")
+    run(*check, "--output", failed, expected_code=1, error_contains="reviewed plan")
     run(*command, "--output", failed, expected_code=1, error_contains="reviewed plan")
     for tail, code in [
         ([], 2),
@@ -452,6 +514,14 @@ def verify_collection(folder, count):
     assert compact.count(extension.encode()) == count
     assert compact.count(b"<!--keep-->") == xml.count("<!--keep-->")
     assert b"xml:base" not in compact
+    verified = json.loads(
+        run("verify", playlist, uri, portable, dest, *pairs, "--expect-plan", review)
+    )
+    assert verified["matches"] and not verified["differences"]
+    assert verified["expected_tracks"] == verified["actual_tracks"] == count
+    assert (
+        verified["expected_locations"] == verified["actual_locations"] == sum(map(len, locations))
+    )
     assert resolved(compact, "file:///new/lists/set.xspf") == [
         [url.replace("file:///archive/", "file:///new/") for url in row] for row in locations
     ]
@@ -522,7 +592,8 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
     run("pin", original, source, expected_code=1)
     verify_review(Path(temp), original, example)
     verify_audit(Path(temp))
+    verify_comparison(Path(temp))
     verify_relative(Path(temp))
     verify_invalid_xml(Path(temp), original, example, source)
     verify_collection(Path(temp), options.tracks)
-print("PASS: XML bases, mirrors, audits, reviewed moves, exclusive output and errors verified.")
+print("PASS: XML bases, mirrors, audits, reviewed moves, portable exports, comparison and errors.")

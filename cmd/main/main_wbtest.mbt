@@ -128,3 +128,53 @@ test "relative needs the output URI and accepts only paired mappings and known f
     assert_true(parse_args(args) is None)
   }
 }
+
+///|
+test "verify requires both file and URI pairs, and can check a previous plan" {
+  guard parse_args([
+      "verify", "a", "old", "b", "new", "src", "dst", "--expect-plan", "review",
+    ])
+    is Some(command) else {
+    fail("verify")
+  }
+  assert_true(
+    command.operation is Verify("b", "new", [("src", "dst")], Some("review")),
+  )
+  for
+    args in [
+      ["verify", "a", "old"],
+      ["verify", "a", "old", "b"],
+      ["verify", "a", "old", "b", "--output", "new"],
+      ["verify", "a", "old", "b", "new", "src"],
+      ["verify", "a", "old", "b", "new", "--expect-plan", "review"],
+      ["verify", "a", "old", "b", "new", "src", "dst", "--reject-collisions"],
+    ] {
+    assert_true(parse_args(args) is None)
+  }
+}
+
+///|
+test "simple commands accept output files and reject misplaced options" {
+  guard parse_args(["inspect", "file", "uri", "--output", "summary.json"])
+    is Some(inspect) else {
+    fail("inspect")
+  }
+  assert_true(inspect.operation is Inspect)
+  assert_eq(inspect.output, Some("summary.json"))
+  guard parse_args(["pin", "file", "uri"]) is Some(pin) else { fail("pin") }
+  assert_true(pin.operation is Pin)
+  assert_eq(pin.output, None)
+  guard parse_args(["absolute", "file", "uri"]) is Some(absolute) else {
+    fail("absolute")
+  }
+  assert_true(absolute.operation is Absolute)
+  for
+    args in [
+      ["inspect"],
+      ["pin", "file"],
+      ["copy", "--output", "uri", "foo"],
+      ["inspect", "file", "--output", "report"],
+    ] {
+    assert_true(parse_args(args) is None)
+  }
+}

@@ -69,7 +69,7 @@ fn apply_edits(
   source : String,
   edits : Array[Edit],
   expected : Playlist,
-  references? : Array[String],
+  details? : Details,
 ) -> String raise XspfError {
   let out = StringBuilder()
   let mut cursor = 0
@@ -85,18 +85,16 @@ fn apply_edits(
   }
   out.write_stringview(source[cursor:])
   let output = out.to_string()
-  let actual : Array[String]? = references.map(_ => [])
-  let destination = if references is Some(_) {
+  let actual = details.map(_ => Details::new())
+  let destination = if details is Some(_) {
     expected.base
   } else {
     "file:///relocated/playlist.xspf"
   }
-  let after = scan(output, destination, references?=actual) catch {
+  let after = scan(output, destination, details?=actual) catch {
     _ => raise VerificationFailed
   }
-  guard expected == after && references == actual else {
-    raise VerificationFailed
-  }
+  guard expected == after && details == actual else { raise VerificationFailed }
   output
 }
 
@@ -106,6 +104,30 @@ pub fn pin(source : String, document_uri : String) -> String raise XspfError {
   let edits = []
   let parsed = scan(source, document_uri, edits~)
   apply_edits(source, edits, parsed)
+}
+
+///|
+/// Mutate only the freshly parsed expectation. The caller's plan is never
+/// used as a source of target URIs, even when verifying a separate file.
+fn apply_moves(
+  parsed : Playlist,
+  rules : Rules,
+  expected? : ArrayView[Move],
+  reject_collisions~ : Bool = false,
+) -> Unit raise XspfError {
+  let moves = collect_moves(parsed, rules)
+  if expected is Some(reviewed) && reviewed != moves[:] {
+    raise PlanMismatch
+  }
+  guard !moves.is_empty() else { raise NoMatches }
+  if reject_collisions && !find_collisions(parsed, moves).is_empty() {
+    raise InvalidMapping(
+      "destination collision between distinct locations. Run audit for details",
+    )
+  }
+  for change in moves {
+    parsed.tracks[change.track - 1].locations[change.mirror - 1] = change.destination
+  }
 }
 
 ///|
@@ -119,23 +141,10 @@ fn rewrite_locations(
 ) -> String raise XspfError {
   let edits = []
   let media = []
-  let references : Array[String]? = layout.map(_ => [])
-  let parsed = scan(source, document_uri, edits~, media~, references?)
+  let details = layout.map(_ => Details::new())
+  let parsed = scan(source, document_uri, edits~, media~, details?)
   if rules is Some(rules) {
-    let moves = collect_moves(parsed, rules)
-    if expected is Some(reviewed) && reviewed != moves[:] {
-      raise PlanMismatch
-    }
-    guard !moves.is_empty() else { raise NoMatches }
-    if reject_collisions && !find_collisions(parsed, moves).is_empty() {
-      raise InvalidMapping(
-        "destination collision between distinct locations. Run audit for details",
-      )
-    }
-    // Apply only newly computed destinations, never values supplied by a file.
-    for change in moves {
-      parsed.tracks[change.track - 1].locations[change.mirror - 1] = change.destination
-    }
+    apply_moves(parsed, rules, expected?, reject_collisions~)
   }
   for item in media {
     let locations = parsed.tracks[item.track].locations
@@ -156,7 +165,7 @@ fn rewrite_locations(
     // Merge those edits with the locations decided after reviewing the plan.
     edits.sort_by((a, b) => a.start.compare(b.start))
     let expected = Playlist::{ ..parsed, base: dest.document.encode(), }
-    return apply_edits(source, edits, expected, references?)
+    return apply_edits(source, edits, expected, details?)
   }
   apply_edits(source, edits, parsed)
 }

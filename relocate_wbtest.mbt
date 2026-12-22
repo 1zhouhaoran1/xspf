@@ -26,12 +26,12 @@ test "relative verification rejects an edited cover even if all playback locatio
   let source =
     #|<playlist xmlns="http://xspf.org/ns/0/" version="1">
     #|<image>cover.jpg</image><trackList><track><location>a.ogg</location></track></trackList></playlist>
-  let references = []
-  let parsed = scan(source, "file:///lists/set.xspf", references~)
-  assert_eq(references, ["file:///lists/cover.jpg"])
+  let details = Details::new()
+  let parsed = scan(source, "file:///lists/set.xspf", details~)
+  assert_eq(details.fields[(0, "image")], ["file:///lists/cover.jpg"])
   let start = source.find("cover.jpg").unwrap()
   let change = Edit::{ start, end: start + 9, value: "wrong.png", }
-  try apply_edits(source, [change], parsed, references~) catch {
+  try apply_edits(source, [change], parsed, details~) catch {
     VerificationFailed => ()
     e => raise e
   } noraise {

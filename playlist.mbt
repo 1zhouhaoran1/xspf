@@ -34,7 +34,33 @@ priv enum ElementKind {
   PlaylistField(String)
   TrackField(String)
   Reference(String)
+  TextField(String)
+  Extension
   Opaque
+}
+
+///|
+/// Optional fields used when exporting relative paths or comparing files.
+/// Track zero denotes playlist metadata. Keep extension slices opaque.
+#derive(Eq)
+priv struct Details {
+  fields : Map[(Int32, String), Array[String]]
+  extensions : Map[Int32, Array[StringView]]
+}
+
+///|
+fn Details::new() -> Details {
+  { fields: Map([]), extensions: Map([]), }
+}
+
+///|
+fn Details::record(
+  self : Details,
+  track : Int32,
+  field : String,
+  value : String,
+) -> Unit {
+  self.fields.get_or_init((track, field), () => []).push(value)
 }
 
 ///|
@@ -64,11 +90,11 @@ fn child_of(
   parent : ElementKind,
   element : @xml.NamespaceElement,
   pos : @xml.SourcePosition,
-  read_references : Bool,
+  read_details : Bool,
 ) -> ElementKind raise XspfError {
   let container = match parent {
-    Opaque => return Opaque
-    PlaylistField(key) | TrackField(key) | Reference(key) =>
+    Opaque | Extension => return Opaque
+    PlaylistField(key) | TrackField(key) | Reference(key) | TextField(key) =>
       raise invalid(pos, "nested elements are not allowed in \{key}")
     Container(name) => name
   }
@@ -76,14 +102,18 @@ fn child_of(
     return Opaque
   }
   let name = element.name.local_name
-  // A relative export changes the document base. Account for XSPF URI
-  // metadata in that mode only. Foreign elements stay opaque in every mode.
-  if read_references {
+  // Use the same field selection for relative exports and file comparison.
+  // A child's local name never overrides an opaque parent.
+  if read_details {
     match (container, name) {
       ("playlist", "attribution") => return Container(name)
+      ("playlist" | "track", "extension") => return Extension
+      ("playlist" | "track", "annotation" | "meta") | ("playlist", "date") =>
+        return TextField(name)
+      ("attribution", "location" | "identifier") =>
+        return Reference("attribution." + name)
       ("playlist" | "track", "info" | "image" | "link")
-      | ("playlist", "license")
-      | ("playlist" | "attribution", "location" | "identifier") =>
+      | ("playlist", "license" | "location" | "identifier") =>
         return Reference(name)
       _ => ()
     }
@@ -191,10 +221,10 @@ fn scan(
   document_uri : String,
   edits? : Array[Edit],
   media? : Array[MediaSpan],
-  references? : Array[String],
+  details? : Details,
 ) -> Playlist raise XspfError {
   let base = document_base(document_uri)
-  let read_references = references is Some(_)
+  let read_details = details is Some(_)
   let reader = @xml.NamespaceReader::from_string(source)
   let stack : Array[Frame] = []
   // Recognized fields cannot nest. Share one text buffer across the leaves,
@@ -230,7 +260,7 @@ fn scan(
             segments.push((pos.offset, event.span.end.offset))
           }
           match frame.kind {
-            PlaylistField(_) | TrackField(_) | Reference(_) =>
+            PlaylistField(_) | TrackField(_) | Reference(_) | TextField(_) =>
               data.write_string(s)
             Container(name) if !s.trim().is_empty() =>
               raise invalid(pos, "unexpected text inside \{name}")
@@ -240,11 +270,7 @@ fn scan(
         continue
       }
       Start(node) | Empty(node) => {
-        let parent = if stack.is_empty() {
-          None
-        } else {
-          Some(stack[stack.length() - 1])
-        }
+        let parent = stack.last()
         let kind = match parent {
           None => {
             guard version == "" &&
@@ -258,18 +284,31 @@ fn scan(
             }
             Container("playlist")
           }
-          Some(frame) => child_of(frame.kind, node, pos, read_references)
+          Some(frame) => child_of(frame.kind, node, pos, read_details)
         }
         let inherited = match parent {
           None => base
           Some(frame) => frame.base
         }
         let here = match attribute(node, Some(xml_ns), "base") {
-          Some(value) if !(kind is Opaque) =>
+          Some(value) if !(kind is (Opaque | Extension)) =>
             resolve(inherited, value, pos, "xml:base")
           _ => inherited
         }
-        if read_references &&
+        if details is Some(values) &&
+          kind is (Reference("link") | TextField("meta")) {
+          let owner = if parent is Some({ kind: Container("track"), .. }) {
+            tracks.length()
+          } else {
+            0
+          }
+          values.record(
+            owner,
+            node.name.local_name + ".rel",
+            attribute(node, None, "rel").unwrap_or(""),
+          )
+        }
+        if read_details &&
           edits is Some(changes) &&
           kind
           is (Container("playlist" | "trackList" | "track")
@@ -279,7 +318,7 @@ fn scan(
         match kind {
           Container("playlist") => {
             root_base = here.encode()
-            if !read_references &&
+            if !read_details &&
               edits is Some(edits) &&
               root_edit(node, pos.offset, root_base) is Some(edit) {
               edits.push(edit)
@@ -299,7 +338,7 @@ fn scan(
               locations: [],
               identifiers: [],
             })
-          PlaylistField(_) | TrackField(_) | Reference(_) =>
+          PlaylistField(_) | TrackField(_) | Reference(_) | TextField(_) =>
             data.reset(keep_capacity=true)
           _ => ()
         }
@@ -309,7 +348,7 @@ fn scan(
           base: here,
           segments: if (kind is TrackField("location") && media is Some(_)) ||
             (
-              read_references &&
+              read_details &&
               edits is Some(_) &&
               kind is (Reference(_) | TrackField("identifier"))
             ) {
@@ -328,6 +367,12 @@ fn scan(
     guard stack.pop() is Some(frame) else {
       raise invalid(pos, "unexpected end of element")
     }
+    let owner = if read_details &&
+      stack.last() is Some({ kind: Container("track"), .. }) {
+      tracks.length()
+    } else {
+      0
+    }
     match frame.kind {
       Container("trackList") if version == "0" && tracks.is_empty() =>
         raise invalid(frame.start, "XSPF 0 requires at least one track")
@@ -343,6 +388,16 @@ fn scan(
         }
         creator = Some(data.to_string().trim().to_owned())
       }
+      Extension =>
+        if details is Some(values) {
+          values.extensions
+          .get_or_init(owner, () => [])
+          .push(source[frame.start.offset:event.span.end.offset])
+        }
+      TextField(field) =>
+        if details is Some(values) {
+          values.record(owner, field, data.to_string().trim().to_owned())
+        }
       Reference(field) => {
         let value = data.to_string().trim().to_owned()
         let target = if value.is_empty() {
@@ -350,8 +405,12 @@ fn scan(
         } else {
           resolve(frame.base, value, frame.start, field).encode()
         }
-        if references is Some(values) {
-          values.push(target)
+        if details is Some(values) {
+          if field.has_prefix("attribution.") {
+            // Attribution mixes identifiers and locations in a single ordered list.
+            values.record(owner, "attribution.order", field)
+          }
+          values.record(owner, field, target)
         }
         if target != value &&
           frame.segments is Some(parts) &&
