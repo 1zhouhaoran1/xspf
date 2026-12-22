@@ -74,6 +74,22 @@ moon run cmd/main -- absolute examples/demo.xspf file:///music/lists/demo.xspf -
 
 `pin` 只固定根节点的 `xml:base`，保留原来的相对写法。`copy` 把同一结果写入新文件。遇到忽略 XML Base 的播放器，可以用 `absolute` 把所有播放地址写成绝对 URI。
 
+### 把歌单和音乐一起带走
+
+假设要把歌单放在备份目录的 `lists/`，并把第一首的音频放在同级的 `audio/`。使用上面 `plan` 保存的 `_build/moves.json`，导出一份可以跟随目录移动的歌单。
+
+```sh
+moon run cmd/main -- relative examples/demo.xspf file:///music/lists/demo.xspf file:///backup/lists/set.xspf file:///music/audio/ file:///backup/audio/ --root file:///backup/ --expect-plan _build/moves.json --reject-collisions --output _build/portable.xspf
+moon run cmd/main -- inspect _build/portable.xspf file:///D:/Trip/lists/set.xspf
+```
+
+第三个位置参数 `file:///backup/lists/set.xspf` 是歌单计划存放的完整 URI。`--output` 只决定本次写入的本地路径。第一首写成 `../audio/Evening%20Sky.ogg`，整个目录复制到 `D:/Trip/` 后会指向 `file:///D:/Trip/audio/Evening%20Sky.ogg`。第二首的本地来源在备份目录外，仍指向 `file:///music/archive/finale.flac`，网络备用地址也保持不变。
+
+- 音频已在目标目录时可以省略映射，只给 `relative` 提供输入文件、原歌单 URI 和新歌单 URI。提供映射时可以复用 `plan` 的结果。预览核对的是绝对目标地址。
+- `--root` 是可选的目录 URI，须包含新歌单。只有该目录中的地址会尝试相对化。省略时会尝试转换所有可相对表示的地址，包括需要向上走多层的路径。
+- 本地路径须在同一盘符，网络共享须在同一主机和共享名下。HTTP(S) 地址须协议、主机和显式端口一致。不同盘符、跨共享、带用户信息或包含歧义路径段的地址保留绝对写法。文件 URI 中的 Windows 盘符不会被层层 `../` 消去。
+- 程序会移除歌单、曲目列表、曲目和播放地址上的 `xml:base`，按新位置核对导出结果。标准 URI 文本如标识符、封面、链接和归属信息会固定为原来解析到的地址，不参与目录映射。播放器扩展原文保持不变，扩展内部的相对引用由播放器解释。
+
 ### 同时迁移多个目录
 
 `plan` 和 `relocate` 均接受一组或多组「旧目录 新目录」。下例将 `audio/` 单独放到备份目录，其余 `music/` 下的地址转到 `offline/`。
@@ -118,7 +134,7 @@ test "review a move before export" {
 
 - 读取 UTF-8 的 XSPF 0 和 1，支持名字空间前缀、各层 `xml:base`、注释和 CDATA，拒绝 DTD。版本 0 至少需要一首曲目，版本 1 可用空的 `trackList`。内置检查只覆盖常用结构。
 - `inspect` 按文档顺序列出歌单与曲目的标题和创作者，以及曲目专辑、曲序、时长、全部播放地址和标识符。`track_num` 为正 Int32。`duration_ms` 为非负 Int64 毫秒，JSON 中编码为字符串。缺省的可选字段会省略。
-- 工具只处理歌单，不搬动媒体文件，也不连接资源地址。仅改写根基址和曲目下的 `location`。播放器扩展、标识符、注释与处理指令保留原文。已改写的 CDATA 可能变为转义文本。根基址可能仍含原目录，分享前请检查。
+- 工具只处理歌单，不搬动媒体文件，也不连接资源地址。`pin`、`absolute` 和 `relocate` 只调整根基址和必要的播放地址。`relative` 还会处理上述基址和 URI 元数据。扩展、注释与处理指令保留原文。已改写的 CDATA 可能变为转义文本。导出后仍可能含本机绝对地址，分享前请检查。
 - 默认 `inspect`、`audit` 和 `plan` 输出 JSON，`pin`、`absolute` 和 `relocate` 输出 XML。写文件成功后会报告新路径。命令用法错误退出码为 `2`，输入无效、复核或文件操作失败为 `1`。错误写到标准错误流。用 `moon run cmd/main -- --help` 查看完整用法，用 `--version` 查询版本。
 
 ## 如何验证

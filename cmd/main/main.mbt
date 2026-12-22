@@ -1,5 +1,5 @@
 ///|
-let version = "0.2.0"
+let version = "0.3.0"
 
 ///|
 let usage =
@@ -12,12 +12,17 @@ let usage =
   #|  plan     FILE ORIGINAL_URI OLD_DIR NEW_DIR [OLD_DIR NEW_DIR ...] [--output NEW_FILE]
   #|  relocate FILE ORIGINAL_URI OLD_DIR NEW_DIR [OLD_DIR NEW_DIR ...]
   #|           [--expect-plan PLAN_JSON] [--reject-collisions] [--output NEW_FILE]
+  #|  relative FILE ORIGINAL_URI DESTINATION_URI [OLD_DIR NEW_DIR ...]
+  #|           [--root DIR_URI] [--expect-plan PLAN_JSON] [--reject-collisions]
+  #|           [--output NEW_FILE]
   #|  --version
   #|Use the original playlist URI, e.g. file:///media/lists/demo.xspf.
   #|Directory URIs must end with /. The longest matching source wins once.
   #|plan lists 1-based track and mirror numbers. --expect-plan checks every move.
   #|audit reports missing locations, duplicate mirrors, rule usage and collisions.
   #|--reject-collisions refuses to combine distinct source URIs at one target.
+  #|relative uses the new playlist file URI. --root limits paths to a shared folder.
+  #|--expect-plan and --reject-collisions require at least one directory pair.
   #|Default output is JSON for inspect, audit and plan. Other exports write XML.
   #|copy and --output create a new file and never overwrite an existing one.
 
@@ -29,6 +34,7 @@ priv enum Operation {
   Absolute
   Plan(Array[(String, String)])
   Relocate(Array[(String, String)], String?)
+  Relative(String, Array[(String, String)], String?, String?)
 }
 
 ///|
@@ -54,13 +60,20 @@ fn parse_args(args : ArrayView[String]) -> Command? {
   guard args is [verb, input, uri, ..] else { return None }
   let mut output = None
   let mut plan = None
+  let mut root = None
   let mut reject_collisions = false
   let pairs = []
   let mut i = 3
+  if verb == "relative" {
+    guard i < args.length() && !args[i].has_prefix("--") else { return None }
+    i += 1
+  }
   while i < args.length() {
     let key = args[i]
     if key == "--reject-collisions" {
-      guard verb == "relocate" && !reject_collisions else { return None }
+      guard verb is ("relocate" | "relative") && !reject_collisions else {
+        return None
+      }
       reject_collisions = true
       i += 1
       continue
@@ -70,10 +83,11 @@ fn parse_args(args : ArrayView[String]) -> Command? {
     guard !value.has_prefix("--") else { return None }
     match key {
       "--output" if output is None => output = Some(value)
-      "--expect-plan" if verb == "relocate" && plan is None =>
+      "--root" if verb == "relative" && root is None => root = Some(value)
+      "--expect-plan" if verb is ("relocate" | "relative") && plan is None =>
         plan = Some(value)
-      _ if verb is ("audit" | "plan" | "relocate") && !key.has_prefix("--") =>
-        pairs.push((key, value))
+      _ if verb is ("audit" | "plan" | "relocate" | "relative") &&
+        !key.has_prefix("--") => pairs.push((key, value))
       _ => return None
     }
     i += 2
@@ -85,6 +99,8 @@ fn parse_args(args : ArrayView[String]) -> Command? {
     "absolute" => Absolute
     "plan" if !pairs.is_empty() => Plan(pairs)
     "relocate" if !pairs.is_empty() => Relocate(pairs, plan)
+    "relative" if !pairs.is_empty() || (plan is None && !reject_collisions) =>
+      Relative(args[3], pairs, root, plan)
     _ => return None
   }
   Some({ operation, input, uri, output, reject_collisions, })
@@ -105,6 +121,14 @@ fn parse_plan(text : String) -> Array[@xspf.Move] raise InvalidPlan {
   // Reject unknown fields instead of silently accepting a different format.
   guard ToJson::to_json(moves) == json else { raise InvalidPlan }
   moves
+}
+
+///|
+async fn read_plan(plan : String?) -> ArrayView[@xspf.Move]? {
+  match plan {
+    Some(path) => Some(parse_plan(@fs.read_text(path))[:])
+    None => None
+  }
 }
 
 ///|
@@ -139,14 +163,23 @@ async fn run(args : ArrayView[String]) -> Unit {
       ToJson::to_json(moves).stringify(indent=2) + "\n"
     }
     Relocate(pairs, plan) => {
-      let expected = match plan {
-        Some(path) => Some(parse_plan(@fs.read_text(path))[:])
-        None => None
-      }
+      let expected = read_plan(plan)
       @xspf.relocate_many(
         source,
         uri,
         pairs,
+        expected?,
+        reject_collisions=command.reject_collisions,
+      )
+    }
+    Relative(destination, pairs, root, plan) => {
+      let expected = read_plan(plan)
+      @xspf.relative(
+        source,
+        uri,
+        destination,
+        mappings=pairs,
+        root?,
         expected?,
         reject_collisions=command.reject_collisions,
       )

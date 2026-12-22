@@ -237,6 +237,93 @@ def verify_audit(folder):
     assert json.loads(out.read_bytes()) == report and playlist.read_bytes() == before
 
 
+def verify_relative(folder):
+    """Reopen the exported file at its intended location and on a different drive."""
+    playlist = folder / "source set.xspf"
+    output = folder / "导出 set.xspf"
+    source = "file:///old/lists/set.xspf"
+    destination = "file:///bundle/lists/set.xspf"
+    elsewhere = "file:///D:/copy/lists/set.xspf"
+    root = "file:///bundle/"
+    pair = ["file:///old/music/", root + "audio/"]
+    extension = '<extension application="urn:local"><location>hidden.ogg</location></extension>'
+    xml = (
+        '<playlist xmlns="http://xspf.org/ns/0/" version="1" xml:base="../">'
+        "<image>art/封面.jpg</image><attribution><identifier>id</identifier></attribution>"
+        '<trackList xml:base="music/"><track xml:base="disc1/">'
+        '<location xml:base="../"><![CDATA[Evening%20Sky.ogg?x=1&b=2#part]]></location>'
+        "<location>https://radio.example/backup</location><identifier>../id-1</identifier>"
+        f"{extension}</track>\r\n"
+        "<track><location>more/<!-- keep -->two.ogg</location>"
+        "<location>../music-old/three.ogg</location></track></trackList></playlist>"
+    )
+    data = xml.encode("utf-8-sig")
+    playlist.write_bytes(data)
+    plan = folder / "relative-plan.json"
+    run("plan", playlist, source, *pair, "--output", plan)
+    candidates = resolved(xml, source)
+    expected = [[url.replace(*pair) for url in row] for row in candidates]
+    command = [
+        "relative",
+        playlist,
+        source,
+        destination,
+        *pair,
+        "--root",
+        root,
+        "--expect-plan",
+        plan,
+        "--reject-collisions",
+    ]
+    run(*command, "--output", output)
+    result = output.read_bytes()
+    assert resolved(result, destination) == expected
+    assert literal_locations(result) == [
+        ["../audio/Evening%20Sky.ogg?x=1&b=2#part", "https://radio.example/backup"],
+        ["../audio/more/two.ogg", "file:///old/music-old/three.ogg"],
+    ]
+    reopened = resolved(result, elsewhere)
+    assert reopened == [[url.replace(root, "file:///D:/copy/") for url in row] for row in expected]
+    assert json.loads(run("inspect", output, elsewhere))["tracks"][0]["identifiers"] == [
+        "file:///old/music/id-1"
+    ]
+    doc = ET.fromstring(result)
+    assert doc.findtext(NS + "image") == "file:///old/art/封面.jpg"
+    assert doc.findtext(NS + "attribution/" + NS + "identifier") == "file:///old/id"
+    assert result.startswith(b"\xef\xbb\xbf") and b"\r\n" in result
+    assert b"xml:base" not in result and b"<!-- keep -->" in result
+    assert extension.encode() in result
+    assert run("relative", output, destination, destination, "--root", root).encode() == result
+    run(*command, "--output", output, expected_code=1)
+    assert output.read_bytes() == result and playlist.read_bytes() == data
+    failed = folder / "should not exist.xspf"
+    plan.write_bytes(b"[]")
+    run(*command, "--output", failed, expected_code=1, error_contains="reviewed plan")
+    for tail, code in [
+        ([], 2),
+        ([destination, "--root", "file:///other/"], 1),
+        ([destination, "--root", root, "--root", root], 2),
+        ([destination, "--expect-plan", plan], 2),
+        ([destination, "file:///missing/", root], 1),
+        (["file:///directory/"], 1),
+    ]:
+        run("relative", playlist, source, *tail, "--output", failed, expected_code=code)
+    run(
+        "relative",
+        ROOT / "examples/audit.xspf",
+        "file:///music/lists/audit.xspf",
+        destination,
+        "file:///music/audio/",
+        "file:///music/backup/",
+        "--reject-collisions",
+        "--output",
+        failed,
+        expected_code=1,
+        error_contains="collision",
+    )
+    assert not failed.exists() and playlist.read_bytes() == data
+
+
 def verify_collection(folder, count):
     """Resolve a generated collection independently, then compare every candidate in order."""
     playlist = folder / "collection.xspf"
@@ -344,6 +431,30 @@ def verify_collection(folder, count):
     assert data.startswith(b"\xef\xbb\xbf")
     assert playlist.read_bytes() == xml.encode("utf-8-sig")
     assert run("absolute", result, "file:///elsewhere/copied.xspf").encode() == data
+    portable = folder / "portable.xspf"
+    dest = "file:///archive/lists/set.xspf"
+    run(
+        "relative",
+        playlist,
+        uri,
+        dest,
+        *pairs,
+        "--expect-plan",
+        review,
+        "--reject-collisions",
+        "--root",
+        "file:///archive/",
+        "--output",
+        portable,
+    )
+    compact = portable.read_bytes()
+    assert resolved(compact, dest) == locations
+    assert compact.count(extension.encode()) == count
+    assert compact.count(b"<!--keep-->") == xml.count("<!--keep-->")
+    assert b"xml:base" not in compact
+    assert resolved(compact, "file:///new/lists/set.xspf") == [
+        [url.replace("file:///archive/", "file:///new/") for url in row] for row in locations
+    ]
     print(f"PASS: {count} tracks, {sum(map(len, locations))} locations, {len(expected)} moves.")
 
 
@@ -411,6 +522,7 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
     run("pin", original, source, expected_code=1)
     verify_review(Path(temp), original, example)
     verify_audit(Path(temp))
+    verify_relative(Path(temp))
     verify_invalid_xml(Path(temp), original, example, source)
     verify_collection(Path(temp), options.tracks)
 print("PASS: XML bases, mirrors, audits, reviewed moves, exclusive output and errors verified.")

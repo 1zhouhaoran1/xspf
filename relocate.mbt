@@ -49,12 +49,27 @@ fn root_edit(
 }
 
 ///|
-/// Reparse at an unrelated destination. Any unexpected change of URI, order,
-/// identifier, title or duration makes the whole operation fail.
+/// Preserve comments and processing instructions between text/CDATA spans.
+fn replace_text(
+  edits : Array[Edit],
+  segments : Array[(Int32, Int32)],
+  target : String,
+) -> Unit raise XspfError {
+  guard !segments.is_empty() else { raise VerificationFailed }
+  for i, segment in segments {
+    let value = if i == 0 { escape_xml(target) } else { "" }
+    edits.push({ start: segment.0, end: segment.1, value, })
+  }
+}
+
+///|
+/// Reparse absolute exports at an unrelated location and relative exports at
+/// the specified destination. Verify referenced metadata in relative mode.
 fn apply_edits(
   source : String,
   edits : Array[Edit],
   expected : Playlist,
+  references? : Array[String],
 ) -> String raise XspfError {
   let out = StringBuilder()
   let mut cursor = 0
@@ -70,10 +85,18 @@ fn apply_edits(
   }
   out.write_stringview(source[cursor:])
   let output = out.to_string()
-  let after = inspect_playlist(output, "file:///relocated/playlist.xspf") catch {
+  let actual : Array[String]? = references.map(_ => [])
+  let destination = if references is Some(_) {
+    expected.base
+  } else {
+    "file:///relocated/playlist.xspf"
+  }
+  let after = scan(output, destination, references?=actual) catch {
     _ => raise VerificationFailed
   }
-  guard expected == after else { raise VerificationFailed }
+  guard expected == after && references == actual else {
+    raise VerificationFailed
+  }
   output
 }
 
@@ -92,10 +115,12 @@ fn rewrite_locations(
   rules? : Rules,
   expected? : ArrayView[Move],
   reject_collisions~ : Bool = false,
+  layout? : Layout,
 ) -> String raise XspfError {
   let edits = []
   let media = []
-  let parsed = scan(source, document_uri, edits~, media~)
+  let references : Array[String]? = layout.map(_ => [])
+  let parsed = scan(source, document_uri, edits~, media~, references?)
   if rules is Some(rules) {
     let moves = collect_moves(parsed, rules)
     if expected is Some(reviewed) && reviewed != moves[:] {
@@ -113,16 +138,25 @@ fn rewrite_locations(
     }
   }
   for item in media {
-    let target = parsed.tracks[item.track].locations[item.mirror]
+    let locations = parsed.tracks[item.track].locations
+    let target = if layout is Some(dest) {
+      let (text, resolved) = relative_location(dest, locations[item.mirror])
+      locations[item.mirror] = resolved
+      text
+    } else {
+      locations[item.mirror]
+    }
     if target == item.text {
       continue
     }
-    guard !item.segments.is_empty() else { raise VerificationFailed }
-    // Preserve comments and processing instructions between text/CDATA spans.
-    for i, segment in item.segments {
-      let value = if i == 0 { escape_xml(target) } else { "" }
-      edits.push({ start: segment.0, end: segment.1, value, })
-    }
+    replace_text(edits, item.segments, target)
+  }
+  if layout is Some(dest) {
+    // Attribute removals and metadata edits are collected during scanning.
+    // Merge those edits with the locations decided after reviewing the plan.
+    edits.sort_by((a, b) => a.start.compare(b.start))
+    let expected = Playlist::{ ..parsed, base: dest.document.encode(), }
+    return apply_edits(source, edits, expected, references?)
   }
   apply_edits(source, edits, parsed)
 }

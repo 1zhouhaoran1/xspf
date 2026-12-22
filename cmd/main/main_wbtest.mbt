@@ -92,3 +92,39 @@ test "read an exact move array, rejecting duplicate keys, extra fields and malfo
     assert_true((Some(parse_plan(bad)) catch { InvalidPlan => None }) is None)
   }
 }
+
+///|
+test "relative needs the output URI and accepts only paired mappings and known flags" {
+  guard parse_args(["relative", "input", "src", "dest"]) is Some(plain) else {
+    fail("plain relative")
+  }
+  assert_true(plain.operation is Relative("dest", [], None, None))
+  guard parse_args([
+      "relative", "input", "src", "dest", "--root", "root", "--output", "out", "--expect-plan",
+      "changes", "--reject-collisions", "old", "new",
+    ])
+    is Some(cmd) else {
+    fail("reviewed relative")
+  }
+  assert_true(
+    cmd.operation
+    is Relative("dest", [("old", "new")], Some("root"), Some("changes")),
+  )
+  assert_true(cmd.reject_collisions)
+  assert_eq(cmd.output, Some("out"))
+  for
+    args in [
+      ["relative", "input", "src"],
+      ["relative", "input", "src", "--output", "out"],
+      ["relative", "input", "src", "dest", "old"],
+      ["relative", "input", "src", "dest", "--root", "root", "--root", "other"],
+      ["relative", "input", "src", "dest", "--expect-plan", "changes"],
+      ["relative", "input", "src", "dest", "--reject-collisions"],
+      ["relative", "input", "src", "dest", "a", "--root", "b"],
+      ["relocate", "input", "src", "old", "new", "--root", "unused"],
+      ["plan", "input", "src", "old", "new", "--root", "unused"],
+      ["inspect", "input", "src", "--root", "unused"],
+    ] {
+    assert_true(parse_args(args) is None)
+  }
+}

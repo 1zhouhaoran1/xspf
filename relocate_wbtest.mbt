@@ -20,3 +20,21 @@ test "verification rejects overlapping edits, broken XML and silent metadata cha
     }
   }
 }
+
+///|
+test "relative verification rejects an edited cover even if all playback locations agree" {
+  let source =
+    #|<playlist xmlns="http://xspf.org/ns/0/" version="1">
+    #|<image>cover.jpg</image><trackList><track><location>a.ogg</location></track></trackList></playlist>
+  let references = []
+  let parsed = scan(source, "file:///lists/set.xspf", references~)
+  assert_eq(references, ["file:///lists/cover.jpg"])
+  let start = source.find("cover.jpg").unwrap()
+  let change = Edit::{ start, end: start + 9, value: "wrong.png", }
+  try apply_edits(source, [change], parsed, references~) catch {
+    VerificationFailed => ()
+    e => raise e
+  } noraise {
+    _ => fail("changed cover was accepted")
+  }
+}

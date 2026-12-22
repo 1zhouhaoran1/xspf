@@ -18,6 +18,8 @@ pub fn plan_moves(String, String, String, String) -> Array[Move] raise XspfError
 
 pub fn plan_moves_many(String, String, ArrayView[(String, String)]) -> Array[Move] raise XspfError
 
+pub fn relative(String, String, String, mappings? : ArrayView[(String, String)], root? : String, expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError
+
 pub fn relocate(String, String, String, String, expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError
 
 pub fn relocate_many(String, String, ArrayView[(String, String)], expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError

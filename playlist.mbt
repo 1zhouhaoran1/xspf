@@ -33,6 +33,7 @@ priv enum ElementKind {
   Container(String)
   PlaylistField(String)
   TrackField(String)
+  Reference(String)
   Opaque
 }
 
@@ -63,10 +64,11 @@ fn child_of(
   parent : ElementKind,
   element : @xml.NamespaceElement,
   pos : @xml.SourcePosition,
+  read_references : Bool,
 ) -> ElementKind raise XspfError {
   let container = match parent {
     Opaque => return Opaque
-    PlaylistField(key) | TrackField(key) =>
+    PlaylistField(key) | TrackField(key) | Reference(key) =>
       raise invalid(pos, "nested elements are not allowed in \{key}")
     Container(name) => name
   }
@@ -74,6 +76,18 @@ fn child_of(
     return Opaque
   }
   let name = element.name.local_name
+  // A relative export changes the document base. Account for XSPF URI
+  // metadata in that mode only. Foreign elements stay opaque in every mode.
+  if read_references {
+    match (container, name) {
+      ("playlist", "attribution") => return Container(name)
+      ("playlist" | "track", "info" | "image" | "link")
+      | ("playlist", "license")
+      | ("playlist" | "attribution", "location" | "identifier") =>
+        return Reference(name)
+      _ => ()
+    }
+  }
   match (container, name) {
     ("playlist", "trackList") | ("trackList", "track") => Container(name)
     ("playlist", "title" | "creator") => PlaylistField(name)
@@ -177,8 +191,10 @@ fn scan(
   document_uri : String,
   edits? : Array[Edit],
   media? : Array[MediaSpan],
+  references? : Array[String],
 ) -> Playlist raise XspfError {
   let base = document_base(document_uri)
+  let read_references = references is Some(_)
   let reader = @xml.NamespaceReader::from_string(source)
   let stack : Array[Frame] = []
   // Recognized fields cannot nest. Share one text buffer across the leaves,
@@ -214,7 +230,8 @@ fn scan(
             segments.push((pos.offset, event.span.end.offset))
           }
           match frame.kind {
-            PlaylistField(_) | TrackField(_) => data.write_string(s)
+            PlaylistField(_) | TrackField(_) | Reference(_) =>
+              data.write_string(s)
             Container(name) if !s.trim().is_empty() =>
               raise invalid(pos, "unexpected text inside \{name}")
             _ => ()
@@ -241,7 +258,7 @@ fn scan(
             }
             Container("playlist")
           }
-          Some(frame) => child_of(frame.kind, node, pos)
+          Some(frame) => child_of(frame.kind, node, pos, read_references)
         }
         let inherited = match parent {
           None => base
@@ -252,10 +269,18 @@ fn scan(
             resolve(inherited, value, pos, "xml:base")
           _ => inherited
         }
+        if read_references &&
+          edits is Some(changes) &&
+          kind
+          is (Container("playlist" | "trackList" | "track")
+          | TrackField("location")) {
+          remove_base(source, node, changes)
+        }
         match kind {
           Container("playlist") => {
             root_base = here.encode()
-            if edits is Some(edits) &&
+            if !read_references &&
+              edits is Some(edits) &&
               root_edit(node, pos.offset, root_base) is Some(edit) {
               edits.push(edit)
             }
@@ -274,14 +299,20 @@ fn scan(
               locations: [],
               identifiers: [],
             })
-          PlaylistField(_) | TrackField(_) => data.reset(keep_capacity=true)
+          PlaylistField(_) | TrackField(_) | Reference(_) =>
+            data.reset(keep_capacity=true)
           _ => ()
         }
         stack.push({
           kind,
           start: pos,
           base: here,
-          segments: if kind is TrackField("location") && media is Some(_) {
+          segments: if (kind is TrackField("location") && media is Some(_)) ||
+            (
+              read_references &&
+              edits is Some(_) &&
+              kind is (Reference(_) | TrackField("identifier"))
+            ) {
             Some([])
           } else {
             None
@@ -312,11 +343,34 @@ fn scan(
         }
         creator = Some(data.to_string().trim().to_owned())
       }
+      Reference(field) => {
+        let value = data.to_string().trim().to_owned()
+        let target = if value.is_empty() {
+          ""
+        } else {
+          resolve(frame.base, value, frame.start, field).encode()
+        }
+        if references is Some(values) {
+          values.push(target)
+        }
+        if target != value &&
+          frame.segments is Some(parts) &&
+          edits is Some(changes) {
+          replace_text(changes, parts, target)
+        }
+      }
       TrackField(field) => {
         let value = data.to_string().trim().to_owned()
         let track = tracks[tracks.length() - 1]
         finish_field(track, tracks.length(), frame, field, value)
-        if frame.segments is Some(segments) && media is Some(media) {
+        if field == "identifier" &&
+          frame.segments is Some(parts) &&
+          edits is Some(changes) {
+          let target = track.identifiers[track.identifiers.length() - 1]
+          if target != value {
+            replace_text(changes, parts, target)
+          }
+        } else if frame.segments is Some(segments) && media is Some(media) {
           media.push({
             track: tracks.length() - 1,
             mirror: track.locations.length() - 1,

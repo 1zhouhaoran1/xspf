@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import tempfile
 import time
@@ -84,7 +85,53 @@ def sample_lists(cli, folder, version):
     absolute = create("absolute", "xspf")
     preview = create("plan", "json", *mapped)
     moved = create("relocate", "xspf", *mapped, "--expect-plan", preview)
-    return [(original, originals), (pinned, originals), (absolute, originals), (moved, copies)]
+    # Export from the already pinned playlist: a leftover root xml:base would
+    # still point back to the first location after copying this whole folder.
+    bundle = folder / f"旅行 {version}"
+    packed = [bundle / "audio" / path.name for path in originals]
+    for path in packed:
+        make_sample(path)
+    bundle_rules = [
+        directory.parent.as_uri() + "/"
+        for old, new in zip(originals, packed, strict=True)
+        for directory in (old, new)
+    ]
+    reviewed = create("plan", "bundle.json", *bundle_rules)
+    relative = bundle / "lists" / f"relative-{version}.xspf"
+    relative.parent.mkdir()
+    subprocess.run(
+        [
+            *cli,
+            "relative",
+            pinned,
+            pinned.as_uri(),
+            relative.as_uri(),
+            *bundle_rules,
+            "--expect-plan",
+            reviewed,
+            "--root",
+            bundle.as_uri() + "/",
+            "--reject-collisions",
+            "--output",
+            relative,
+        ],
+        cwd=ROOT,
+        check=True,
+        timeout=45,
+        stdout=subprocess.PIPE,
+    )
+    assert b"file:" not in relative.read_bytes()
+    copied = folder / f"another folder {version}"
+    shutil.copytree(bundle, copied)
+    second = copied / relative.relative_to(bundle)
+    return [
+        (original, originals),
+        (pinned, originals),
+        (absolute, originals),
+        (moved, copies),
+        (relative, packed),
+        (second, [copied / path.relative_to(bundle) for path in packed]),
+    ]
 
 
 def main():
@@ -125,7 +172,7 @@ def main():
                     if args.vlc:
                         actual = read_vlc_paths(vlc, instance, path)
                         assert actual == expected, (path.name, actual, expected)
-                    print("PASS", path.name)
+                    print("PASS", path.relative_to(temp))
     finally:
         if args.vlc:
             instance.release()
