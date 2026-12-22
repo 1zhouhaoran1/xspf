@@ -62,7 +62,7 @@ pub struct AuditReport {
 
 ///|
 priv struct Target {
-  key : String
+  mut first_source : String?
   group : Collision
   mut merged : Bool
 }
@@ -76,16 +76,33 @@ fn find_collisions(
   duplicates? : Array[DuplicateLocation],
 ) -> Array[Collision] raise XspfError {
   let groups : Map[String, Target] = Map([])
+  // A newly introduced conflict always includes at least one move. Index
+  // only those destinations, even for very large mostly unchanged playlists.
+  let targets = []
+  for change in moves {
+    let key = location_key(change.destination)
+    let entry = groups.get_or_init(key, () => {
+      first_source: None,
+      group: { destination: change.destination, candidates: [], },
+      merged: false,
+    })
+    targets.push(entry)
+  }
   let ordered = []
   let mut next = 0
   for i, track in parsed.tracks {
     if moves.is_empty() && track.locations.length() < 2 {
       continue
     }
-    let seen : Map[String, Int32] = Map([])
+    let seen : Map[String, Int32]? = if duplicates is Some(_) &&
+      track.locations.length() > 1 {
+      Some(Map([]))
+    } else {
+      None
+    }
     for j, original in track.locations {
       let key = location_key(original)
-      if duplicates is Some(repeated) && track.locations.length() > 1 {
+      if duplicates is Some(repeated) && seen is Some(seen) {
         if seen.get(key) is Some(first) {
           repeated.push({
             track: i + 1,
@@ -97,29 +114,23 @@ fn find_collisions(
           seen[key] = j + 1
         }
       }
-      if moves.is_empty() {
-        continue
-      }
-      let (target, at) = if next < moves.length() &&
+      let entry = if next < moves.length() &&
         moves[next].track == i + 1 &&
         moves[next].mirror == j + 1 {
-        let destination = moves[next].destination
+        let item = targets[next]
         next += 1
-        (destination, location_key(destination))
-      } else {
-        (original, key)
-      }
-      let entry = groups.get_or_init(at, () => {
-        let item : Target = {
-          key,
-          group: { destination: target, candidates: [], },
-          merged: false,
-        }
-        ordered.push(item)
         item
-      })
-      if key != entry.key {
-        entry.merged = true
+      } else {
+        guard groups.get(key) is Some(item) else { continue }
+        item
+      }
+      match entry.first_source {
+        None => {
+          ordered.push(entry)
+          entry.first_source = Some(key)
+        }
+        Some(first) if key != first => entry.merged = true
+        _ => ()
       }
       entry.group.candidates.push({ track: i + 1, mirror: j + 1, original, })
     }

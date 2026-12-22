@@ -180,3 +180,28 @@ test "a set of sibling directories preserves exact spelling, match counts and su
     "file:///new/d3/🎵.ogg", "file:///new/d300/a", "file:///new/d1023/c#end",
   ])
 }
+
+///|
+test "sparse moves count the actual occupant but exclude an address moving away" {
+  let input = one_track(
+    "<location>file:/dst/a</location>" +
+    "<location>file:///old/a</location>" +
+    "<location>file:///dst/b</location>" +
+    "<location>file:///old/b</location>" +
+    "<location>https://radio.test/live</location>",
+  )
+  let incoming = ("file:///old/", "file:///dst/")
+  let outgoing = ("file:///dst/", "file:///next/")
+  let before = @xspf.audit_playlist(input, origin, mappings=[incoming])
+  assert_eq(before.collisions.map(c => c.destination), [
+    "file:///dst/a", "file:///dst/b",
+  ])
+  let after = @xspf.audit_playlist(input, origin, mappings=[outgoing, incoming])
+  assert_eq(after.moved_locations, 4)
+  assert_true(after.collisions.is_empty())
+  let swapped = @xspf.audit_playlist(input, origin, mappings=[
+    incoming,
+    ("file:///dst/", "file:///old/"),
+  ])
+  assert_true(swapped.collisions.is_empty())
+}
