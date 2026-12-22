@@ -66,9 +66,52 @@ fn local_file_path(uri : @moonurl.Url) -> Bool {
 }
 
 ///|
+fn drive_path(path : String) -> Bool {
+  path[:] is ['/', letter, ':', '/', ..] && letter.is_ascii_alphabetic()
+}
+
+///|
+fn local_volume(scheme : String?, host : String?) -> Bool {
+  host is (None | Some("")) && scheme is Some(name) && name.to_lower() == "file"
+}
+
+///|
+/// RFC 8089 appendix E.2.1. Let the URI resolver work below the drive
+/// root so a leading slash or too many parent segments cannot discard it.
+fn resolve_path(base : @moonurl.Url, reference : @moonurl.Url) -> @moonurl.Url {
+  let uses_base = reference.scheme is None && reference.host is None
+  let scheme = if reference.scheme is None {
+    base.scheme
+  } else {
+    reference.scheme
+  }
+  let host = if uses_base { base.host } else { reference.host }
+  if local_volume(scheme, host) {
+    if drive_path(reference.path) {
+      let bare = @moonurl.Url::{
+        ..reference,
+        path: reference.path[3:].to_owned(),
+      }
+      let result = base.resolve(bare)
+      return { ..result, path: reference.path[:3].to_owned() + result.path, }
+    }
+    if uses_base && drive_path(base.path) && !reference.path.is_empty() {
+      let bare = @moonurl.Url::{ ..base, path: base.path[3:].to_owned(), }
+      let result = bare.resolve(reference)
+      return { ..result, path: base.path[:3].to_owned() + result.path, }
+    }
+  }
+  base.resolve(reference)
+}
+
+///|
 fn document_base(text : String) -> @moonurl.Url raise XspfError {
   let uri = decode_uri(text, "document URI")
-  let path = @moonurl.remove_dots(uri.path)
+  let path = if local_volume(uri.scheme, uri.host) && drive_path(uri.path) {
+    uri.path[:3].to_owned() + @moonurl.remove_dots(uri.path[3:].to_owned())
+  } else {
+    @moonurl.remove_dots(uri.path)
+  }
   guard uri.is_absolute() && path.has_prefix("/") && !path.has_suffix("/") else {
     raise InvalidUri(
       "use an absolute playlist URI with a filename and no fragment",
@@ -90,7 +133,7 @@ fn resolve(
     InvalidUri(reason) => raise invalid(pos, reason)
     e => raise e
   }
-  let resolved = base.resolve(parsed)
+  let resolved = resolve_path(base, parsed)
   if missing_http_host(resolved) {
     raise invalid(pos, "missing HTTP host in \{label}")
   }
