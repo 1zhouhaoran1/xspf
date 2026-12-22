@@ -8,6 +8,8 @@ import {
 // Values
 pub fn absolute(String, String) -> String raise XspfError
 
+pub fn audit_playlist(String, String, mappings? : ArrayView[(String, String)]) -> AuditReport raise XspfError
+
 pub fn inspect_playlist(String, String) -> Playlist raise XspfError
 
 pub fn pin(String, String) -> String raise XspfError
@@ -16,9 +18,9 @@ pub fn plan_moves(String, String, String, String) -> Array[Move] raise XspfError
 
 pub fn plan_moves_many(String, String, ArrayView[(String, String)]) -> Array[Move] raise XspfError
 
-pub fn relocate(String, String, String, String, expected? : ArrayView[Move]) -> String raise XspfError
+pub fn relocate(String, String, String, String, expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError
 
-pub fn relocate_many(String, String, ArrayView[(String, String)], expected? : ArrayView[Move]) -> String raise XspfError
+pub fn relocate_many(String, String, ArrayView[(String, String)], expected? : ArrayView[Move], reject_collisions? : Bool) -> String raise XspfError
 
 // Errors
 #derive(Eq)
@@ -34,6 +36,47 @@ pub fn XspfError::to_string(Self) -> String
 pub impl Show for XspfError
 
 // Types and methods
+#derive(Eq, @json.ToJson)
+pub struct AuditReport {
+  tracks : Int32
+  locations : Int32
+  tracks_with_mirrors : Int32
+  moved_tracks : Int32
+  moved_locations : Int32
+  without_locations : Array[UnlocatedTrack]
+  duplicates : Array[DuplicateLocation]
+  mappings : Array[MappingUsage]
+  collisions : Array[Collision]
+}
+
+#derive(Eq, @json.ToJson)
+pub struct Candidate {
+  track : Int32
+  mirror : Int32
+  original : String
+}
+
+#derive(Eq, @json.ToJson)
+pub struct Collision {
+  destination : String
+  candidates : Array[Candidate]
+}
+
+#derive(Eq, @json.ToJson)
+pub struct DuplicateLocation {
+  track : Int32
+  first_mirror : Int32
+  mirror : Int32
+  location : String
+}
+
+#derive(Eq, @json.ToJson)
+pub struct MappingUsage {
+  source : String
+  destination : String
+  matches : Int32
+}
+
 #derive(Eq, @json.FromJson, @json.ToJson)
 pub struct Move {
   track : Int32
@@ -60,6 +103,12 @@ pub struct Track {
   mut duration_ms : Int64?
   locations : Array[String]
   identifiers : Array[String]
+}
+
+#derive(Eq, @json.ToJson)
+pub struct UnlocatedTrack {
+  track : Int32
+  identifiers : Int32
 }
 
 // Type aliases

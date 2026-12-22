@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<playlist version="1" xmlns="http://xspf.org/ns/0/">
+  <title>Before the library move</title>
+  <trackList>
+    <track>
+      <location>../backup/live.ogg</location>
+      <title>Existing recording</title>
+    </track>
+    <track>
+      <location>../audio/live.ogg</location>
+      <location>https://radio.example/live.ogg</location>
+      <title>New recording</title>
+    </track>
+    <track>
+      <location>../audio/intro.ogg</location>
+      <location>../audio/./intro.ogg</location>
+      <title>Repeated mirror</title>
+    </track>
+    <track>
+      <identifier>urn:example:untitled</identifier>
+      <title>Identifier only</title>
+    </track>
+  </trackList>
+</playlist>

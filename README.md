@@ -26,11 +26,31 @@ moon run cmd/main -- plan examples/demo.xspf file:///music/lists/demo.xspf file:
 ]
 ```
 
+### 迁移前检查
+
+同一份歌单可能重复使用一个地址。换盘时还可能发生另一种情况，两首原本指向不同录音的曲目会落到同一地址。用 `audit` 区分这两类情况。它只读歌单，不访问音频文件或网络。
+
+```sh
+moon run cmd/main -- audit examples/audit.xspf file:///music/lists/audit.xspf
+moon run cmd/main -- audit examples/audit.xspf file:///music/lists/audit.xspf file:///music/audio/ file:///music/backup/ file:///music/unused/ file:///other/
+```
+
+[检查示例](examples/audit.xspf) 的第二条命令报告 4 首曲目、5 个候选地址。迁移将改动 2 首曲目的 3 个地址。
+
+| JSON 字段 | 如何解读本例 |
+| --- | --- |
+| `without_locations` | 第 4 首有 1 个标识符，没有播放地址。 |
+| `duplicates` | 第 3 首的第 2 个候选与第 1 个解析到同一地址。 |
+| `mappings` | 两条规则按输入顺序列出，分别命中 3 次和 0 次。嵌套目录只给实际生效的规则计数。 |
+| `collisions` | 第 2 首将迁入第 1 首已经使用的 `file:///music/backup/live.ogg`。报告列出受影响的全部候选，包括未迁移的地址。 |
+
+不提供目录对时，`audit` 只检查原歌单。成功生成报告的退出码为 0，有风险也可读取完整 JSON。要让导出在发现新冲突时停止，给 `relocate` 加上 `--reject-collisions`。默认保留允许合并的行为。重复使用同一来源不算新冲突。判断基于 URI，查询和片段均参与比较。
+
 ### 保存预览并核对后导出
 
 ```sh
 moon run cmd/main -- plan examples/demo.xspf file:///music/lists/demo.xspf file:///music/audio/ file:///backup/audio/ --output _build/moves.json
-moon run cmd/main -- relocate examples/demo.xspf file:///music/lists/demo.xspf file:///music/audio/ file:///backup/audio/ --expect-plan _build/moves.json --output _build/moved.xspf
+moon run cmd/main -- relocate examples/demo.xspf file:///music/lists/demo.xspf file:///music/audio/ file:///backup/audio/ --expect-plan _build/moves.json --reject-collisions --output _build/moved.xspf
 moon run cmd/main -- inspect _build/moved.xspf file:///elsewhere/moved.xspf
 ```
 
@@ -84,7 +104,9 @@ test "review a move before export" {
   let moves = @xspf.plan_moves(source, uri, from, to)
   assert_eq(moves.length(), 1)
   assert_eq(moves[0].destination, "file:///backup/audio/01.ogg")
-  let xml = @xspf.relocate(source, uri, from, to, expected=moves)
+  let audit = @xspf.audit_playlist(source, uri, mappings=[(from, to)])
+  assert_true(audit.collisions.is_empty())
+  let xml = @xspf.relocate(source, uri, from, to, expected=moves, reject_collisions=true)
   let result = @xspf.inspect_playlist(xml, "file:///other/set.xspf")
   assert_eq(result.tracks[0].locations, [moves[0].destination])
 }
@@ -97,7 +119,7 @@ test "review a move before export" {
 - 读取 UTF-8 的 XSPF 0 和 1，支持名字空间前缀、各层 `xml:base`、注释和 CDATA，拒绝 DTD。版本 0 至少需要一首曲目，版本 1 可用空的 `trackList`。内置检查只覆盖常用结构。
 - `inspect` 按文档顺序列出歌单与曲目的标题和创作者，以及曲目专辑、曲序、时长、全部播放地址和标识符。`track_num` 为正 Int32。`duration_ms` 为非负 Int64 毫秒，JSON 中编码为字符串。缺省的可选字段会省略。
 - 工具只处理歌单，不搬动媒体文件，也不连接资源地址。仅改写根基址和曲目下的 `location`。播放器扩展、标识符、注释与处理指令保留原文。已改写的 CDATA 可能变为转义文本。根基址可能仍含原目录，分享前请检查。
-- 默认 `inspect` 和 `plan` 输出 JSON，`pin`、`absolute` 和 `relocate` 输出 XML。写文件成功后会报告新路径。命令用法错误退出码为 `2`，输入无效、复核或文件操作失败为 `1`。错误写到标准错误流。用 `moon run cmd/main -- --help` 查看完整用法。
+- 默认 `inspect`、`audit` 和 `plan` 输出 JSON，`pin`、`absolute` 和 `relocate` 输出 XML。写文件成功后会报告新路径。命令用法错误退出码为 `2`，输入无效、复核或文件操作失败为 `1`。错误写到标准错误流。用 `moon run cmd/main -- --help` 查看完整用法，用 `--version` 查询版本。
 
 ## 如何验证
 

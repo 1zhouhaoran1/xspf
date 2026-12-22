@@ -35,8 +35,41 @@ test "usage errors are detected before accessing any file" {
       ["pin", "file", "uri", "--output", "a", "--output", "b"],
       ["plan", "file", "uri", "from", "to", "--expect-plan", "old"],
       ["copy", "file", "uri", "--output"],
+      ["audit", "file", "uri", "old"],
+      ["audit", "file", "uri", "--reject-collisions"],
+      ["relocate", "file", "uri", "--reject-collisions"],
+      ["plan", "file", "uri", "a", "b", "--reject-collisions"],
+      [
+        "relocate", "file", "uri", "a", "b", "--reject-collisions", "--reject-collisions",
+      ],
+      ["relocate", "file", "uri", "--output", "--reject-collisions", "a", "b"],
     ] {
     assert_true(parse_args(args) is None)
+  }
+}
+
+///|
+test "audit accepts optional mappings, collision protection is independent of review order" {
+  guard parse_args(["audit", "file", "uri"]) is Some(plain) else {
+    fail("audit")
+  }
+  assert_true(plain.operation is Audit([]))
+  guard parse_args(["audit", "file", "uri", "a", "b", "--output", "report"])
+    is Some(mapped) else {
+    fail("mapped audit")
+  }
+  assert_true(mapped.operation is Audit([("a", "b")]))
+  assert_eq(mapped.output, Some("report"))
+  for
+    tail in [
+      ["--reject-collisions", "a", "b", "--expect-plan", "changes"],
+      ["a", "b", "--reject-collisions", "--expect-plan", "changes"],
+      ["--expect-plan", "changes", "a", "b", "--reject-collisions"],
+    ] {
+    let args = ["relocate", "file", "uri", ..tail]
+    guard parse_args(args) is Some(run) else { fail("strict relocation") }
+    assert_true(run.operation is Relocate([("a", "b")], Some("changes")))
+    assert_true(run.reject_collisions)
   }
 }
 

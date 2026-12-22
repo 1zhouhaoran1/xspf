@@ -11,8 +11,14 @@ pub struct Move {
 
 ///|
 priv struct Rule {
-  prefix : String
+  index : Int32
   destination : String
+}
+
+///|
+priv struct Rules {
+  by_prefix : Map[String, Rule]
+  lengths : Array[Int32]
 }
 
 ///|
@@ -34,49 +40,61 @@ fn match_key(uri : @moonurl.Url) -> String {
 ///|
 fn directory_rules(
   mappings : ArrayView[(String, String)],
-) -> Array[Rule] raise XspfError {
+) -> Rules raise XspfError {
   guard !mappings.is_empty() else {
     raise InvalidMapping("expected at least one pair of directory URIs")
   }
-  let rules = []
-  let seen : Map[String, Int32] = Map([])
+  let by_prefix : Map[String, Rule] = Map([])
+  let lengths : Map[Int32, Unit] = Map([])
   for i, pair in mappings {
     let prefix = match_key(directory(pair.0))
     let target = directory(pair.1)
     guard prefix != match_key(target) else {
       raise InvalidMapping("mapping \{i + 1} needs two distinct directories")
     }
-    if seen.get(prefix) is Some(previous) {
+    if by_prefix.get(prefix) is Some(previous) {
       raise InvalidMapping(
-        "mappings \{previous} and \{i + 1} share a source directory",
+        "mappings \{previous.index + 1} and \{i + 1} share a source directory",
       )
     }
-    seen[prefix] = i + 1
-    rules.push(Rule::{ prefix, destination: target.encode(), })
+    by_prefix[prefix] = { index: i, destination: target.encode(), }
+    lengths[prefix.length()] = ()
   }
-  rules.sort_by((a, b) => b.prefix.length().compare(a.prefix.length()))
-  rules
+  // Many unrelated folders can have the same length. Only probe actual
+  // directory boundaries, longest first, without scanning every rule.
+  let sizes = lengths.keys().to_array()
+  sizes.sort_by((a, b) => b.compare(a))
+  { by_prefix, lengths: sizes, }
+}
+
+///|
+fn location_key(text : String) -> String raise XspfError {
+  let uri = @moonurl.Url::decode(text) catch { _ => raise VerificationFailed }
+  match_key(uri)
 }
 
 ///|
 fn collect_moves(
   parsed : Playlist,
-  rules : Array[Rule],
+  rules : Rules,
+  counts? : Array[Int32],
 ) -> Array[Move] raise XspfError {
   let moves = []
   for i, track in parsed.tracks {
     for j, original in track.locations {
-      let uri = @moonurl.Url::decode(original) catch {
-        _ => raise VerificationFailed
-      }
-      let key = match_key(uri)
-      for rule in rules {
-        if key.strip_prefix(rule.prefix) is Some(rest) {
+      let key = location_key(original)
+      for size in rules.lengths {
+        if size <= key.length() &&
+          key[size - 1].to_int() == 0x2F &&
+          rules.by_prefix.get(key[:size].to_owned()) is Some(rule) {
+          if counts is Some(totals) {
+            totals[rule.index] += 1
+          }
           moves.push(Move::{
             track: i + 1,
             mirror: j + 1,
             original,
-            destination: rule.destination + rest.to_owned(),
+            destination: rule.destination + key[size:].to_owned(),
           })
           break
         }

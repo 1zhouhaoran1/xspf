@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -190,6 +191,52 @@ def verify_invalid_xml(folder, original, example, source):
         assert not output.exists() and original.read_bytes() == content
 
 
+def verify_audit(folder):
+    playlist = ROOT / "examples/audit.xspf"
+    source = "file:///music/lists/audit.xspf"
+    audio, backup = "file:///music/audio/", "file:///music/backup/"
+    before = playlist.read_bytes()
+    plain = json.loads(run("audit", playlist, source))
+    assert plain["tracks"] == 4 and plain["locations"] == 5
+    assert plain["without_locations"] == [{"track": 4, "identifiers": 1}]
+    assert plain["duplicates"] == [
+        {"track": 3, "first_mirror": 1, "mirror": 2, "location": audio + "intro.ogg"}
+    ]
+    assert plain["collisions"] == [] and plain["mappings"] == []
+    pairs = [audio, backup, "file:///music/unused/", "file:///other/"]
+    out = folder / "audit report.json"
+    run("audit", playlist, source, *pairs, "--output", out)
+    report = json.loads(out.read_bytes())
+    assert [rule["matches"] for rule in report["mappings"]] == [3, 0]
+    assert report["moved_tracks"] == 2 and report["moved_locations"] == 3
+    assert report["collisions"] == [
+        {
+            "destination": backup + "live.ogg",
+            "candidates": [
+                {"track": 1, "mirror": 1, "original": backup + "live.ogg"},
+                {"track": 2, "mirror": 1, "original": audio + "live.ogg"},
+            ],
+        }
+    ]
+    plan = folder / "audit-plan.json"
+    run("plan", playlist, source, *pairs, "--output", plan)
+    blocked = folder / "collision.xspf"
+    reviewed = ["relocate", playlist, source, *pairs, "--expect-plan", plan]
+    run(
+        *reviewed,
+        "--reject-collisions",
+        "--output",
+        blocked,
+        expected_code=1,
+        error_contains="collision",
+    )
+    assert not blocked.exists()
+    assert literal_locations(run(*reviewed))[0] == [backup + "live.ogg"]
+    run("audit", playlist, source, *pairs, "--reject-collisions", expected_code=2)
+    run("audit", playlist, source, *pairs, "--output", out, expected_code=1)
+    assert json.loads(out.read_bytes()) == report and playlist.read_bytes() == before
+
+
 def verify_collection(folder, count):
     """Resolve a generated collection independently, then compare every candidate in order."""
     playlist = folder / "collection.xspf"
@@ -230,10 +277,25 @@ def verify_collection(folder, count):
     playlist.write_bytes(xml.encode("utf-8-sig"))
     locations = resolved(xml, uri)
     expected = []
+    hits = dict.fromkeys(rules, 0)
+    duplicates = []
     for track, mirrors in enumerate(locations, 1):
+        first = {}
         for mirror, original in enumerate(mirrors, 1):
+            if original in first:
+                duplicates.append(
+                    {
+                        "track": track,
+                        "first_mirror": first[original],
+                        "mirror": mirror,
+                        "location": original,
+                    }
+                )
+            else:
+                first[original] = mirror
             prefix = max((k for k in rules if original.startswith(k)), key=len, default=None)
             if prefix:
+                hits[prefix] += 1
                 destination = rules[prefix] + original[len(prefix) :]
                 expected.append(
                     {
@@ -244,9 +306,35 @@ def verify_collection(folder, count):
                     }
                 )
                 mirrors[mirror - 1] = destination
+    report = json.loads(run("audit", playlist, uri, *pairs))
+    assert report == {
+        "tracks": count,
+        "locations": sum(map(len, locations)),
+        "tracks_with_mirrors": sum(len(row) > 1 for row in locations),
+        "moved_tracks": len({item["track"] for item in expected}),
+        "moved_locations": len(expected),
+        "without_locations": [
+            {"track": i, "identifiers": 1} for i, row in enumerate(locations, 1) if not row
+        ],
+        "duplicates": duplicates,
+        "mappings": [
+            {"source": src, "destination": dst, "matches": hits[src]} for src, dst in rules.items()
+        ],
+        "collisions": [],
+    }
     run("plan", playlist, uri, *pairs, "--output", review)
     assert json.loads(review.read_bytes()) == expected
-    run("relocate", playlist, uri, *pairs, "--expect-plan", review, "--output", result)
+    run(
+        "relocate",
+        playlist,
+        uri,
+        *pairs,
+        "--expect-plan",
+        review,
+        "--reject-collisions",
+        "--output",
+        result,
+    )
     data = result.read_bytes()
     assert literal_locations(data) == locations
     assert resolved(data, "file:///elsewhere/copied.xspf") == locations
@@ -259,6 +347,10 @@ def verify_collection(folder, count):
     print(f"PASS: {count} tracks, {sum(map(len, locations))} locations, {len(expected)} moves.")
 
 
+version = re.search(
+    r'^version\s*=\s*"([^"]+)"', (ROOT / "moon.mod").read_text(encoding="utf-8"), re.MULTILINE
+)
+assert version and run("--version").strip() == f"MoonXSPF {version[1]}"
 source = "https://original.example/collection/lists/demo.xspf"
 dest = "file:///different/dir/copied.xspf"
 example = (ROOT / "examples/demo.xspf").read_text(encoding="utf-8")
@@ -318,6 +410,7 @@ with tempfile.TemporaryDirectory(prefix="xspf-") as temp:
     original.write_text("<playlist/>", encoding="utf-8")
     run("pin", original, source, expected_code=1)
     verify_review(Path(temp), original, example)
+    verify_audit(Path(temp))
     verify_invalid_xml(Path(temp), original, example, source)
     verify_collection(Path(temp), options.tracks)
-print("PASS: XML bases, mirrors, reviewed moves, exclusive output and error reporting verified.")
+print("PASS: XML bases, mirrors, audits, reviewed moves, exclusive output and errors verified.")

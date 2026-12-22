@@ -107,7 +107,8 @@ def main():
             version: etree.RelaxNG(file=str(args.schema_dir / f"xspf-{version}_0.7.rng"))
             for version in (0, 1)
         }
-        schemas[1].assertValid(etree.parse(str(ROOT / "examples/demo.xspf")))
+        for sample in (ROOT / "examples").glob("*.xspf"):
+            schemas[1].assertValid(etree.parse(str(sample)))
     if args.vlc:
         import vlc
 

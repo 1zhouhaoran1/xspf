@@ -89,8 +89,9 @@ pub fn pin(source : String, document_uri : String) -> String raise XspfError {
 fn rewrite_locations(
   source : String,
   document_uri : String,
-  rules? : Array[Rule],
+  rules? : Rules,
   expected? : ArrayView[Move],
+  reject_collisions~ : Bool = false,
 ) -> String raise XspfError {
   let edits = []
   let media = []
@@ -101,6 +102,11 @@ fn rewrite_locations(
       raise PlanMismatch
     }
     guard !moves.is_empty() else { raise NoMatches }
+    if reject_collisions && !find_collisions(parsed, moves).is_empty() {
+      raise InvalidMapping(
+        "destination collision between distinct locations. Run audit for details",
+      )
+    }
     // Apply only newly computed destinations, never values supplied by a file.
     for change in moves {
       parsed.tracks[change.track - 1].locations[change.mirror - 1] = change.destination
@@ -133,30 +139,41 @@ pub fn absolute(
 ///|
 /// Emit portable absolute locations and move matches to a different library.
 /// Supply a previously reviewed preview to reject changes to the move list.
+/// Set reject_collisions to refuse merges of distinct locations.
 pub fn relocate(
   source : String,
   document_uri : String,
   old_dir : String,
   new_dir : String,
   expected? : ArrayView[Move],
+  reject_collisions~ : Bool = false,
 ) -> String raise XspfError {
-  relocate_many(source, document_uri, [(old_dir, new_dir)], expected?)
+  relocate_many(
+    source,
+    document_uri,
+    [(old_dir, new_dir)],
+    expected?,
+    reject_collisions~,
+  )
 }
 
 ///|
 /// Relocate several directory pairs in one pass. Each original candidate
 /// matches at most one pair, using the longest source directory prefix.
 /// Raises PlanMismatch for a stale preview and NoMatches for an empty move list.
+/// With reject_collisions, newly merged locations raise InvalidMapping.
 pub fn relocate_many(
   source : String,
   document_uri : String,
   mappings : ArrayView[(String, String)],
   expected? : ArrayView[Move],
+  reject_collisions~ : Bool = false,
 ) -> String raise XspfError {
   rewrite_locations(
     source,
     document_uri,
     rules=directory_rules(mappings),
     expected?,
+    reject_collisions~,
   )
 }

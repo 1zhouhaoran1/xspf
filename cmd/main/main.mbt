@@ -1,22 +1,30 @@
 ///|
+let version = "0.2.0"
+
+///|
 let usage =
-  #|MoonXSPF — inspect or relocate an XSPF playlist
+  #|MoonXSPF — inspect, audit or relocate an XSPF playlist
   #|  inspect  FILE ORIGINAL_URI [--output NEW_FILE]
+  #|  audit    FILE ORIGINAL_URI [OLD_DIR NEW_DIR ...] [--output NEW_FILE]
   #|  pin      FILE ORIGINAL_URI [--output NEW_FILE]
   #|  copy     FILE ORIGINAL_URI NEW_FILE
   #|  absolute FILE ORIGINAL_URI [--output NEW_FILE]
   #|  plan     FILE ORIGINAL_URI OLD_DIR NEW_DIR [OLD_DIR NEW_DIR ...] [--output NEW_FILE]
   #|  relocate FILE ORIGINAL_URI OLD_DIR NEW_DIR [OLD_DIR NEW_DIR ...]
-  #|           [--expect-plan PLAN_JSON] [--output NEW_FILE]
+  #|           [--expect-plan PLAN_JSON] [--reject-collisions] [--output NEW_FILE]
+  #|  --version
   #|Use the original playlist URI, e.g. file:///media/lists/demo.xspf.
   #|Directory URIs must end with /. The longest matching source wins once.
   #|plan lists 1-based track and mirror numbers. --expect-plan checks every move.
-  #|Default output is JSON for inspect and plan, XML for pin, absolute and relocate.
+  #|audit reports missing locations, duplicate mirrors, rule usage and collisions.
+  #|--reject-collisions refuses to combine distinct source URIs at one target.
+  #|Default output is JSON for inspect, audit and plan. Other exports write XML.
   #|copy and --output create a new file and never overwrite an existing one.
 
 ///|
 priv enum Operation {
   Inspect
+  Audit(Array[(String, String)])
   Pin
   Absolute
   Plan(Array[(String, String)])
@@ -29,41 +37,57 @@ priv struct Command {
   input : String
   uri : String
   output : String?
+  reject_collisions : Bool
 }
 
 ///|
 fn parse_args(args : ArrayView[String]) -> Command? {
   if args is ["copy", input, uri, output] && !output.has_prefix("--") {
-    return Some({ operation: Pin, input, uri, output: Some(output), })
+    return Some({
+      operation: Pin,
+      input,
+      uri,
+      output: Some(output),
+      reject_collisions: false,
+    })
   }
-  guard args is [verb, input, uri, ..] && (args.length() - 3) % 2 == 0 else {
-    return None
-  }
+  guard args is [verb, input, uri, ..] else { return None }
   let mut output = None
   let mut plan = None
+  let mut reject_collisions = false
   let pairs = []
-  for i = 3; i < args.length(); i = i + 2 {
+  let mut i = 3
+  while i < args.length() {
     let key = args[i]
+    if key == "--reject-collisions" {
+      guard verb == "relocate" && !reject_collisions else { return None }
+      reject_collisions = true
+      i += 1
+      continue
+    }
+    guard i + 1 < args.length() else { return None }
     let value = args[i + 1]
     guard !value.has_prefix("--") else { return None }
     match key {
       "--output" if output is None => output = Some(value)
       "--expect-plan" if verb == "relocate" && plan is None =>
         plan = Some(value)
-      _ if verb is ("plan" | "relocate") && !key.has_prefix("--") =>
+      _ if verb is ("audit" | "plan" | "relocate") && !key.has_prefix("--") =>
         pairs.push((key, value))
       _ => return None
     }
+    i += 2
   }
   let operation : Operation = match verb {
     "inspect" => Inspect
+    "audit" => Audit(pairs)
     "pin" => Pin
     "absolute" => Absolute
     "plan" if !pairs.is_empty() => Plan(pairs)
     "relocate" if !pairs.is_empty() => Relocate(pairs, plan)
     _ => return None
   }
-  Some({ operation, input, uri, output, })
+  Some({ operation, input, uri, output, reject_collisions, })
 }
 
 ///|
@@ -85,6 +109,10 @@ fn parse_plan(text : String) -> Array[@xspf.Move] raise InvalidPlan {
 
 ///|
 async fn run(args : ArrayView[String]) -> Unit {
+  if args is ["--version"] {
+    println("MoonXSPF \{version}")
+    return
+  }
   if args is ([] | ["--help"] | ["-h"] | ["help"]) {
     println(usage)
     return
@@ -100,17 +128,29 @@ async fn run(args : ArrayView[String]) -> Unit {
       let playlist = @xspf.inspect_playlist(source, uri)
       ToJson::to_json(playlist).stringify(indent=2) + "\n"
     }
+    Audit(pairs) => {
+      let report = @xspf.audit_playlist(source, uri, mappings=pairs)
+      ToJson::to_json(report).stringify(indent=2) + "\n"
+    }
     Pin => @xspf.pin(source, uri)
     Absolute => @xspf.absolute(source, uri)
     Plan(pairs) => {
       let moves = @xspf.plan_moves_many(source, uri, pairs)
       ToJson::to_json(moves).stringify(indent=2) + "\n"
     }
-    Relocate(pairs, Some(path)) => {
-      let expected = parse_plan(@fs.read_text(path))
-      @xspf.relocate_many(source, uri, pairs, expected~)
+    Relocate(pairs, plan) => {
+      let expected = match plan {
+        Some(path) => Some(parse_plan(@fs.read_text(path))[:])
+        None => None
+      }
+      @xspf.relocate_many(
+        source,
+        uri,
+        pairs,
+        expected?,
+        reject_collisions=command.reject_collisions,
+      )
     }
-    Relocate(pairs, None) => @xspf.relocate_many(source, uri, pairs)
   }
   match command.output {
     None => @stdio.stdout.text.write(result)
